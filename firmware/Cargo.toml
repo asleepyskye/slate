@@ -1,0 +1,30 @@
+[workspace]
+
+[package]
+name = "firmware"
+version = "0.1.0"
+edition = "2024"
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "waveshare/esp_lcd_hx8394", version = "*" }
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/esp_tinyusb", version = "*" }
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/esp_lcd_touch_gt911", version = "*" }
+
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["shim"]
+bindings_header = "shim/shim.h"
+
+[build-dependencies]
+embuild = { version = "0.33", features = ["espidf"] }
+
+[patch.crates-io]
+esp-idf-sys = { git = "https://github.com/asleepyskye/esp-idf-sys" }
+
+[dependencies]
+lib = { path = "../lib" }
+esp-idf-svc = "0.52.1"
+log = "0.4.34"
