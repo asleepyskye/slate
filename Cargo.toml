@@ -1,0 +1,9 @@
+[workspace]
+resolver = "3"
+members = [
+    "software",
+    "lib"
+]
+
+[workspace.dependencies]
+lib = { path = "./lib" }
