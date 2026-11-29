@@ -181,10 +181,10 @@ fn main() -> anyhow::Result<()> {
             enc_tx,
         );
     }
-    let job = |img: image::RgbaImage, cfg: &config::Config| EncodeJob {
+    let job = |img: image::RgbaImage, cfg: &config::Config, moving: bool| EncodeJob {
         img,
         rotation: cfg.rotation,
-        quality: cfg.quality,
+        quality: if moving { cfg.quality.min(75) } else { cfg.quality },
         chroma: cfg.chroma,
         panel: cfg.panel,
     };
@@ -202,7 +202,6 @@ fn main() -> anyhow::Result<()> {
 
     loop {
         let start = Instant::now();
-        let frame_dt = Duration::from_secs_f64(1.0 / cfg.fps as f64);
 
         if frame_no % cfg.fps.max(1) == 0
             && let Some(r) = watched.poll()
@@ -249,7 +248,7 @@ fn main() -> anyhow::Result<()> {
         }
 
         let had_input = !gestures.is_empty();
-        let dirty = cx.update(|app| {
+        let (dirty, animating) = cx.update(|app| {
             window.update(app, |d, _, cx| {
                 for g in gestures {
                     d.gesture(g);
@@ -258,9 +257,10 @@ fn main() -> anyhow::Result<()> {
                 if changed {
                     cx.notify();
                 }
-                changed
+                (changed, d.animating())
             })
         })?;
+        let frame_dt = Duration::from_secs_f64(1.0 / if animating { 60.0 } else { cfg.fps as f64 });
 
         cx.advance_clock(start - last_tick);
         last_tick = start;
@@ -278,7 +278,7 @@ fn main() -> anyhow::Result<()> {
             if changed {
                 last_raw = Some(img.as_raw().clone());
                 if link.is_some() {
-                    to_encode.put(job(img, &cfg));
+                    to_encode.put(job(img, &cfg, animating));
                     last_sent = start;
                 }
             }
@@ -306,7 +306,7 @@ fn main() -> anyhow::Result<()> {
             && start.duration_since(last_sent) > Duration::from_secs(2)
             && let Some(img) = image::RgbaImage::from_raw(cfg.width, cfg.height, raw.clone())
         {
-            to_encode.put(job(img, &cfg));
+            to_encode.put(job(img, &cfg, false));
             last_sent = start;
         }
 

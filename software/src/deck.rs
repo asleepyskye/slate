@@ -169,6 +169,45 @@ enum Full {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+enum Anim {
+    Page {
+        from: f32,
+        to: f32,
+        start: Instant,
+        dur: Duration,
+    },
+    Open {
+        from: Rect,
+        start: Instant,
+        dur: Duration,
+    },
+    Close {
+        to: Rect,
+        view: (usize, Full),
+        start: Instant,
+        dur: Duration,
+    },
+}
+
+fn ease_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
+    Rect::new(lerp(a.x, b.x, t), lerp(a.y, b.y, t), lerp(a.w, b.w, t), lerp(a.h, b.h, t))
+}
+
+const FULL: Rect = Rect::new(0.0, 0.0, W, H);
+const PAGE_ANIM: Duration = Duration::from_millis(240);
+const OPEN_ANIM: Duration = Duration::from_millis(260);
+const CLOSE_ANIM: Duration = Duration::from_millis(200);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum DragTarget {
     Volume(u32),
     Seek,
@@ -266,6 +305,8 @@ pub struct Deck {
     last_second: i64,
     lyrics_mode: bool,
     lyric_line: Option<usize>,
+    anim: Option<Anim>,
+    page_offset: f32,
 }
 
 fn mmss(d: Duration) -> String {
@@ -400,6 +441,8 @@ impl Deck {
             last_second: 0,
             lyrics_mode: false,
             lyric_line: None,
+            anim: None,
+            page_offset: 0.0,
             cfg: cfg.clone(),
         };
         d.reconfigure(cfg);
@@ -446,8 +489,71 @@ impl Deck {
     pub fn set_page(&mut self, page: usize) {
         if page < self.pages.len() {
             self.page = page;
+            self.page_offset = 0.0;
+            self.anim = None;
             self.close();
         }
+    }
+
+    pub fn animating(&self) -> bool {
+        self.anim.is_some() || self.page_offset != 0.0
+    }
+
+    fn anim_progress(start: Instant, dur: Duration, now: Instant) -> f32 {
+        ease_out(now.duration_since(start).as_secs_f32() / dur.as_secs_f32())
+    }
+
+    fn step_anim(&mut self, now: Instant) {
+        let Some(anim) = self.anim else { return };
+        let (start, dur) = match anim {
+            Anim::Page { start, dur, .. } | Anim::Open { start, dur, .. } | Anim::Close { start, dur, .. } => {
+                (start, dur)
+            }
+        };
+        let t = Self::anim_progress(start, dur, now);
+        if let Anim::Page { from, to, .. } = anim {
+            self.page_offset = lerp(from, to, t);
+        }
+        if now.duration_since(start) < dur {
+            return;
+        }
+        self.anim = None;
+        if let Anim::Page { to, .. } = anim {
+            let n = self.pages.len();
+            if to <= -W + 1.0 {
+                self.set_page((self.page + 1) % n);
+            } else if to >= W - 1.0 {
+                self.set_page((self.page + n - 1) % n);
+            }
+            self.page_offset = 0.0;
+        }
+    }
+
+    fn slide_to(&mut self, to: f32) {
+        self.anim = Some(Anim::Page {
+            from: self.page_offset,
+            to,
+            start: Instant::now(),
+            dur: PAGE_ANIM,
+        });
+    }
+
+    fn close_animated(&mut self) {
+        if let Some((i, view)) = self.full {
+            let to = self
+                .pages
+                .get(self.page)
+                .and_then(|p| p.get(i))
+                .map(|t| t.rect)
+                .unwrap_or(FULL);
+            self.anim = Some(Anim::Close {
+                to,
+                view: (i, view),
+                start: Instant::now(),
+                dur: CLOSE_ANIM,
+            });
+        }
+        self.close();
     }
 
     fn close(&mut self) {
@@ -481,7 +587,9 @@ impl Deck {
     }
 
     pub fn poll(&mut self) -> bool {
-        let mut changed = self.services.poll();
+        let was_animating = self.animating();
+        self.step_anim(Instant::now());
+        let mut changed = self.services.poll() || was_animating;
         let now = chrono::Local::now().timestamp();
         if now != self.last_second {
             self.last_second = now;
@@ -553,16 +661,33 @@ impl Deck {
                     self.services.media(media::Command::CyclePlayer);
                 }
             }
-            Gesture::DragStart { .. } => self.pressed = None,
+            Gesture::DragStart { start, pos } | Gesture::Drag { start, pos } => {
+                self.pressed = None;
+                if self.pages.len() > 1 && (pos.x - start.x).abs() > (pos.y - start.y).abs() {
+                    self.anim = None;
+                    self.page_offset = (pos.x - start.x).clamp(-W, W);
+                }
+            }
+            Gesture::DragEnd { start, pos } => {
+                if self.page_offset != 0.0 {
+                    let dx = pos.x - start.x;
+                    if dx.abs() > W * 0.22 {
+                        self.slide_to(if dx < 0.0 { -W } else { W });
+                    } else {
+                        self.slide_to(0.0);
+                    }
+                }
+            }
             Gesture::Swipe { dir, .. } => {
-                let n = self.pages.len();
+                if self.pages.len() < 2 {
+                    return;
+                }
                 match dir {
-                    Dir::Left => self.set_page((self.page + 1) % n),
-                    Dir::Right => self.set_page((self.page + n - 1) % n),
+                    Dir::Left => self.slide_to(-W),
+                    Dir::Right => self.slide_to(W),
                     _ => {}
                 }
             }
-            Gesture::Drag { .. } | Gesture::DragEnd { .. } => {}
         }
     }
 
@@ -575,7 +700,14 @@ impl Deck {
                 return;
             }
             TileKind::Page { page, .. } => {
-                self.set_page(page);
+                let n = self.pages.len();
+                if page == (self.page + 1) % n {
+                    self.slide_to(-W);
+                } else if page == (self.page + n - 1) % n {
+                    self.slide_to(W);
+                } else {
+                    self.set_page(page);
+                }
                 return;
             }
             TileKind::Mic => {
@@ -590,6 +722,11 @@ impl Deck {
             TileKind::Clock { .. } => Full::Clock,
             TileKind::Plugin { .. } => Full::Plugin(i),
         };
+        self.anim = Some(Anim::Open {
+            from: t.rect,
+            start: Instant::now(),
+            dur: OPEN_ANIM,
+        });
         self.full = Some((i, view));
         self.update_needs();
     }
@@ -597,11 +734,11 @@ impl Deck {
     fn full_gesture(&mut self, i: usize, view: Full, g: Gesture) {
         match g {
             Gesture::Down(p) => self.back_pressed = BACK.grow(16.0).contains(p),
-            Gesture::Tap(p) if BACK.grow(16.0).contains(p) => return self.close(),
+            Gesture::Tap(p) if BACK.grow(16.0).contains(p) => return self.close_animated(),
             Gesture::Swipe {
                 start,
                 dir: Dir::Down,
-            } if start.y < 120.0 => return self.close(),
+            } if start.y < 120.0 => return self.close_animated(),
             _ => {}
         }
         if !matches!(g, Gesture::Down(_)) {
@@ -933,7 +1070,7 @@ impl Deck {
         })
     }
 
-    fn tile_body(&self, idx: usize, t: &Placed) -> AnyElement {
+    fn tile_body(&self, page: usize, idx: usize, t: &Placed) -> AnyElement {
         let c = self.colors;
         let accent = self.tile_accent(t);
         let (w, h) = (t.rect.w, t.rect.h);
@@ -1150,7 +1287,7 @@ impl Deck {
             }
             TileKind::Plugin { .. } => self
                 .plugins
-                .render(self.page, idx, w - 2.0 * pad, h - 2.0 * pad, c.text, c.muted, accent, c.warn)
+                .render(page, idx, w - 2.0 * pad, h - 2.0 * pad, c.text, c.muted, accent, c.warn)
                 .map(inner)
                 .unwrap_or_else(|| inner(self.label("plugin").into_any_element())),
         }
@@ -1800,29 +1937,51 @@ impl Render for Deck {
             .relative()
             .font_family(self.font.clone())
             .bg(rgb(c.bg));
-        if let Some((_, view)) = self.full {
-            let body = match view {
-                Full::Media => self.full_media(),
-                Full::Mixer => self.full_mixer(),
-                Full::System => self.full_system(),
-                Full::Clock => self.full_clock(),
-                Full::Plugin(idx) => self.full_plugin(idx),
-            };
-            return root.child(body);
+        let now = Instant::now();
+        let full_view = |view: Full| match view {
+            Full::Media => self.full_media(),
+            Full::Mixer => self.full_mixer(),
+            Full::System => self.full_system(),
+            Full::Clock => self.full_clock(),
+            Full::Plugin(idx) => self.full_plugin(idx),
+        };
+        let overlay = match (self.anim, self.full) {
+            (Some(Anim::Open { from, start, dur }), Some((_, view))) => {
+                Some((lerp_rect(from, FULL, Self::anim_progress(start, dur, now)), Self::anim_progress(start, dur, now), view))
+            }
+            (Some(Anim::Close { to, view: (_, view), start, dur }), None) => {
+                let t = Self::anim_progress(start, dur, now);
+                Some((lerp_rect(FULL, to, t), 1.0 - t, view))
+            }
+            _ => None,
+        };
+        if let (Some((_, view)), None) = (self.full, overlay) {
+            return root.child(full_view(view));
         }
-        let tiles: Vec<AnyElement> = self.pages[self.page]
-            .iter()
-            .enumerate()
-            .map(|(i, t)| {
-                at(t.rect)
-                    .rounded(px(18.0))
-                    .bg(rgb(if self.pressed == Some(i) { c.active } else { c.tile }))
-                    .overflow_hidden()
-                    .child(self.tile_body(i, t))
-                    .into_any_element()
-            })
-            .collect();
+
         let n = self.pages.len();
+        let grid = |page: usize, dx: f32| -> Vec<AnyElement> {
+            self.pages[page]
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let pressed = page == self.page && self.pressed == Some(i);
+                    at(Rect { x: t.rect.x + dx, ..t.rect })
+                        .rounded(px(18.0))
+                        .bg(rgb(if pressed { c.active } else { c.tile }))
+                        .overflow_hidden()
+                        .child(self.tile_body(page, i, t))
+                        .into_any_element()
+                })
+                .collect()
+        };
+        let off = self.page_offset;
+        let mut tiles = grid(self.page, off);
+        if off < 0.0 && n > 1 {
+            tiles.extend(grid((self.page + 1) % n, off + W));
+        } else if off > 0.0 && n > 1 {
+            tiles.extend(grid((self.page + n - 1) % n, off - W));
+        }
         let dots = (n > 1).then(|| {
             div()
                 .absolute()
@@ -1839,7 +1998,23 @@ impl Render for Deck {
                         .bg(rgb(if i == self.page { c.text } else { c.active }))
                 }))
         });
-        root.children(tiles).children(dots)
+        let overlay = overlay.map(|(r, t, view)| {
+            at(r)
+                .rounded(px(lerp(18.0, 0.0, t)))
+                .overflow_hidden()
+                .bg(rgb(c.bg))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(-r.x))
+                        .top(px(-r.y))
+                        .w(px(W))
+                        .h(px(H))
+                        .opacity(t.clamp(0.0, 1.0))
+                        .child(full_view(view)),
+                )
+        });
+        root.children(tiles).children(dots).children(overlay)
     }
 }
 
@@ -1863,6 +2038,16 @@ mod tests {
         assert!((b.y + b.h - (cfg.height as f32 - cfg.grid.padding)).abs() < 0.01);
         let big = tile_rect(&cfg, &tile([0, 0], [2, 2]));
         assert!((big.w - (2.0 * a.w + cfg.grid.gap)).abs() < 0.01);
+    }
+
+    #[test]
+    fn easing_and_lerp() {
+        assert_eq!(ease_out(0.0), 0.0);
+        assert_eq!(ease_out(1.0), 1.0);
+        assert_eq!(ease_out(2.0), 1.0);
+        assert!(ease_out(0.5) > 0.5);
+        let r = lerp_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Rect::new(10.0, 20.0, 30.0, 50.0), 0.5);
+        assert_eq!(r, Rect::new(5.0, 10.0, 20.0, 30.0));
     }
 
     #[test]
