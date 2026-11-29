@@ -17,13 +17,14 @@ running log so work can be picked back up. newest at the bottom of each section.
 - [x] phase 0: software builds (application.rs removed, usb endpoint addresses 0x01/0x81)
 - [x] 5a media: data layer done (`widgets/media`): mpris + cider + merge + art + `watch` example. 16 unit tests + 1 private-bus integration test pass
 - [ ] 5a media: **not verified against a live cider yet** (cider wasn't running). to check: open cider, `CIDER_TOKEN=... cargo run -p media --example watch`, then try p/n/l/a
-- [ ] 5b sysstats: crate scaffold, sampler, rates, gpu, watch example, tests
+- [x] 5b sysstats: done (`widgets/sysstats`): cpu/mem/load/temps/net/disk/amdgpu/top procs + history rings + `watch` example. 12 tests pass, numbers checked against `free`/`nproc`/`/proc/loadavg`/sysfs on sylveon
+- [ ] 5b sysstats: nvidia via nvml (feature-gated), skipped since sylveon is amd
 - [ ] 5c audio: crate scaffold, pw-dump parser, monitor loop, wpctl commands, watch example, tests
 - [ ] phase 1 firmware fixes (can't be hardware-tested from here, compile-check only)
 
 ## next up
 
-5b sysstats crate (`widgets/sysstats`).
+5c audio crate (`widgets/audio`).
 
 ## log
 
@@ -37,3 +38,8 @@ running log so work can be picked back up. newest at the bottom of each section.
   - cider with mpris off still works: it shows up as `PlayerId::CiderRpc` driven entirely by the rpc
   - rating/add-to-library go to cider's rpc even when cider is the mpris player; everything else uses mpris
   - integration test (`tests/mpris_bus.rs`) spins up its own `dbus-daemon` and a fake `mpris-server` player, so it never touches your real session
+- 2026-11-29: sysstats notes:
+  - sysinfo 0.40: constructors return `Result`, `Cpu::usage()` (not `cpu_usage`), network names are `OsString`. `refresh_cpu_all()` is needed for frequency
+  - sampling runs on its own std thread and stops by itself once every `watch::Receiver` is dropped
+  - process names: nix wrappers show up as `.foo-wrapped` (cut to 15 chars, e.g. `.tailscaled-wra`), unwrapped back to `foo`
+  - plan changed `gpu: Option<Gpu>` → `gpus: Vec<Gpu>`

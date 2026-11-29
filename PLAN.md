@@ -189,7 +189,7 @@ gestures: tap = play/pause, horizontal swipe = next/prev, drag on progress = see
 - disk io: `/proc/diskstats` read/write sector counters → bytes/s (sysinfo only gives per-process io)
 - gpu, picked at runtime from whatever exists:
   - amdgpu: `/sys/class/drm/card*/device/gpu_busy_percent`, `mem_info_vram_used` / `mem_info_vram_total`, and the matching hwmon for `temp1_input` + `power1_average`
-  - nvidia: `nvml-wrapper` (dlopens `libnvidia-ml`) behind a cargo feature, so it costs nothing on amd boxes
+  - nvidia: `nvml-wrapper` (dlopens `libnvidia-ml`) behind a cargo feature, so it costs nothing on amd boxes. **not built yet**, sylveon is amd
   - intel/none: the gpu section is just `None`
 - counters (net, disk) turn into rates by diffing samples against a monotonic timestamp, never by assuming the interval
 
@@ -201,7 +201,7 @@ struct Snapshot {
     cpu: Cpu,                    // total %, per-core %, freq
     mem: Mem,                    // used / total, swap used / total
     load: [f64; 3],
-    gpu: Option<Gpu>,            // busy %, vram used / total, temp, watts
+    gpus: Vec<Gpu>,              // busy %, vram used / total, temp, watts
     temps: Vec<Temp>,            // label, °c, critical
     net: Vec<NetRate>,           // iface, rx b/s, tx b/s
     disks: Vec<DiskRate>,        // device, read b/s, write b/s
