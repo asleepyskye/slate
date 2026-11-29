@@ -1,0 +1,25 @@
+{
+  "status": "ok",
+  "info": {
+    "albumName": "Espresso - Single",
+    "artistName": "Sabrina Carpenter",
+    "artwork": {
+      "width": 3000,
+      "height": 3000,
+      "url": "https://is1-ssl.mzstatic.com/image/thumb/Music/x/{w}x{h}bb.jpg"
+    },
+    "durationInMillis": 175459,
+    "genreNames": ["Pop", "Music"],
+    "hasLyrics": true,
+    "hasTimeSyncedLyrics": true,
+    "isrc": "USUM72401994",
+    "name": "Espresso",
+    "playParams": { "id": "1738363766", "kind": "song" },
+    "currentPlaybackTime": 42.5,
+    "remainingTime": 132.959,
+    "inFavorites": true,
+    "inLibrary": false,
+    "shuffleMode": 0,
+    "repeatMode": 2
+  }
+}

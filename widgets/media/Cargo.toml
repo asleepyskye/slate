@@ -1,0 +1,18 @@
+[package]
+name = "media"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+futures-util = "0.3.34"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-std", "io-util"] }
+tracing = "0.1.44"
+zbus = { version = "6.5.0", default-features = false, features = ["tokio"] }
+
+[dev-dependencies]
+mpris-server = "0.11.0"
