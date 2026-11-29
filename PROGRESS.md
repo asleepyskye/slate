@@ -20,11 +20,12 @@ running log so work can be picked back up. newest at the bottom of each section.
 - [x] 5b sysstats: done (`widgets/sysstats`): cpu/mem/load/temps/net/disk/amdgpu/top procs + history rings + `watch` example. 12 tests pass, numbers checked against `free`/`nproc`/`/proc/loadavg`/sysfs on sylveon
 - [ ] 5b sysstats: nvidia via nvml (feature-gated), skipped since sylveon is amd
 - [x] 5c audio: done (`widgets/audio`): `pw-dump --monitor` reader (auto-restarts), graph → mixer model, `wpctl` runner (serialised), 50ms volume coalescing, optimistic overrides that expire, `watch` example. 4 graph tests on a real capture + 2 runtime tests with fake binaries. live read-only run matches `wpctl status`
+- [x] DESIGN.md: decisions, verification table, usage stats, case study (this project only, no outside examples, per request)
 - [ ] phase 1 firmware fixes (can't be hardware-tested from here, compile-check only)
 
 ## next up
 
-write DESIGN.md (decisions + presentation notes), then phase 1 firmware fixes (compile-check only).
+phase 1 firmware fixes (compile-check only).
 
 ## log
 
