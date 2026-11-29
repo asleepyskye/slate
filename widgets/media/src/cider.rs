@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use reqwest::Method;
@@ -17,6 +18,7 @@ pub struct Client {
     http: reqwest::Client,
     base: String,
     token: Option<String>,
+    warned: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -246,6 +248,7 @@ impl Client {
                 .expect("reqwest client"),
             base: base.into().trim_end_matches('/').to_owned(),
             token,
+            warned: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -283,7 +286,15 @@ impl Client {
         match self.req(Method::GET, "/active").send().await {
             Ok(r) if r.status().is_success() => true,
             Ok(r) => {
-                tracing::debug!("cider: /active returned {}", r.status());
+                let s = r.status();
+                if matches!(s.as_u16(), 401 | 403) && !self.warned.swap(true, Ordering::Relaxed) {
+                    let why = if self.token.is_some() { "rejected the token" } else { "needs a token" };
+                    tracing::warn!(
+                        "cider: {why} ({s}), so slate only sees it as a basic media player (no lyrics, likes or queue). \
+                         copy the token from cider's settings → connectivity and set [cider] token_file in the config"
+                    );
+                }
+                tracing::debug!("cider: /active returned {s}");
                 false
             }
             Err(_) => false,

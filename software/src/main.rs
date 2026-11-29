@@ -167,6 +167,14 @@ fn spawn_mirror_encoder(input: Arc<Slot<Arc<image::RgbaImage>>>, mirror: mirror:
 }
 
 fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,wgpu=error,naga=error".into()),
+        )
+        .with_target(false)
+        .without_time()
+        .with_writer(std::io::stderr)
+        .init();
     let a = args()?;
     let path = a.config.clone().unwrap_or_else(config::default_path);
     let (mut watched, cfg) = config::Watched::load(Some(path))?;

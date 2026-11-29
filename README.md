@@ -79,7 +79,7 @@ slate skips sockets that don't speak voice rpc (equibop/vesktop's arrpc sits on 
 
 **background:** `[background]` takes `color = "#rrggbb"`, `gradient = { from = "#…", to = "#…", angle = 160 }` or `image = "~/Pictures/wall.jpg"` (with `blur = true` and `dim = 0.3`). `art = true` layers the blurred album art on top on hero pages while music plays.
 
-cider extras (likes, library, up next) need cider's rpc token: settings → connectivity → manage external application access, then `[cider] token_file = "/path/to/token"`.
+cider extras (lyrics, likes, library, up next) need cider's rpc token: settings → connectivity → manage external application access, then `[cider] token_file = "/path/to/token"`. without it cider answers slate with 403 and slate only sees it as a plain media player (slate prints a warning saying so). warnings go to stderr; `RUST_LOG=debug slate` shows more.
 
 ## firmware
 

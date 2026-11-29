@@ -456,7 +456,13 @@ the presentation angle is how llms are hurting open source. these are the things
 - the first version also handled discord events *inside* a pending request, so an event that arrived before a reply could start a nested request that ate the outer reply. the original tests never ordered messages that way; it only surfaced when the second round of tests did (join → "channel changed" event → reply). it was in the code that had already been described as tested
 - one small slip while testing: `pkill -f` matched the model's own shell again (same mistake as earlier in the session), killing the command it was running. nothing was lost, but it's the same lesson not sticking
 
-### 6.21 the other side, for honesty
+### 6.21 "lyrics still don't work": tested only in the setup the model had
+
+- every lyrics test ran with the cider token, which the human had pasted into the chat and the model kept in a scratch config. the human's real config never had a token, so cider answered every request with 403 and slate fell back to plain mpris, which has no lyrics. two rounds of "fixed" lyrics bugs were real bugs, but neither was why the human never saw lyrics
+- the reason nobody noticed: the widget crates log through `tracing`, but the app never set up a subscriber, so every warning in the project (cider, discord, plugins) had gone nowhere since the first commit. a 403 is exactly the kind of thing a log line would have shown on day one
+- the model's tests checked that the code worked under the model's own conditions. nothing checked the conditions the user actually runs in
+
+### 6.22 the other side, for honesty
 
 things in this session that open source arguably benefits from:
 
