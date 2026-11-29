@@ -32,6 +32,7 @@ impl MsgKind {
             1 => Self::Frame,
             2 => Self::DirectFrame,
             3 => Self::Config,
+            4 => Self::TouchInput,
             _ => return None,
         })
     }
@@ -46,6 +47,7 @@ impl MsgKind {
 }
 
 pub const MAGIC: u32 = 0xF09FA68A;
+pub const MAX_BODY_LEN: u32 = 1280 * 720 * 3;
 
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 #[repr(C)]
@@ -63,7 +65,7 @@ impl Header {
             magic: MAGIC,
             kind: evt.kind() as u8,
             _padding: [0; 3],
-            seq: last_seq + 1,
+            seq: last_seq.wrapping_add(1),
             body_len: evt.size() as u32 + payload_size.unwrap_or(0u32),
         }
     }
@@ -71,16 +73,15 @@ impl Header {
         if b.len() < Self::LEN {
             return None;
         }
-        let p32 = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
-        if p32(0) != MAGIC {
+        let h: Header = bytemuck::pod_read_unaligned(&b[..Self::LEN]);
+        if h.magic != MAGIC {
             return None;
         }
-
-        let h: &Header = bytemuck::from_bytes(b);
-
-        // todo: set a max body size and validate
-
-        Some(h.clone())
+        let kind = MsgKind::from_u8(h.kind)?;
+        if (h.body_len as usize) < kind.metadata_len() || h.body_len > MAX_BODY_LEN {
+            return None;
+        }
+        Some(h)
     }
     pub fn to_bytes(&self) -> &[u8] {
         bytemuck::bytes_of(self)
@@ -145,8 +146,8 @@ where
     Self: Sized,
     Self: Pod,
 {
-    fn parse(b: &[u8]) -> &Self {
-        bytemuck::try_from_bytes::<Self>(b).unwrap()
+    fn parse(b: &[u8]) -> Option<Self> {
+        bytemuck::try_pod_read_unaligned::<Self>(b).ok()
     }
     fn to_bytes(&self) -> &[u8] {
         bytemuck::bytes_of(self)
@@ -162,6 +163,17 @@ pub enum Metadata {
     Frame(Frame),
     DirectFrame(DirectFrame),
     Config(Config),
+    TouchInput(TouchInput),
+}
+impl Metadata {
+    pub fn parse(kind: MsgKind, b: &[u8]) -> Option<Self> {
+        Some(match kind {
+            MsgKind::Frame => Self::Frame(Frame::parse(b)?),
+            MsgKind::DirectFrame => Self::DirectFrame(DirectFrame::parse(b)?),
+            MsgKind::Config => Self::Config(Config::parse(b)?),
+            MsgKind::TouchInput => Self::TouchInput(TouchInput::parse(b)?),
+        })
+    }
 }
 
 /*

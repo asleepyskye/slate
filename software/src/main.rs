@@ -3,7 +3,6 @@
 use iced::{Center, Font, Pixels};
 use iced::widget::{Column, button, column, text};
 
-mod application;
 mod usb;
 
 #[tokio::main]

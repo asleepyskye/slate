@@ -21,8 +21,8 @@ impl SlateDevice {
         let device = device.open().wait()?;
 
         let interface = device.claim_interface(0).wait()?;
-        let writer = interface.endpoint::<Bulk, Out>(lib::VENDOR_ITF_SLATE_RX)?.writer(4096);
-        let reader = interface.endpoint::<Bulk, In>(lib::VENDOR_ITF_SLATE_TX)?.reader(4096);
+        let writer = interface.endpoint::<Bulk, Out>(lib::EP_SLATE_OUT)?.writer(4096);
+        let reader = interface.endpoint::<Bulk, In>(lib::EP_SLATE_IN)?.reader(4096);
 
         return Ok(SlateDevice{
             interface,
