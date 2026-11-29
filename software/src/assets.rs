@@ -21,6 +21,7 @@ fn icon(name: &str) -> Option<String> {
         "volume-off" => (STROKE, "M4 9.5h3l5-4v13l-5-4H4zM16 9.5l5 5M21 9.5l-5 5"),
         "shuffle" => (STROKE, "M3 7h3.5c4 0 6.5 10 10.5 10H21M18 14l3 3-3 3M3 17h3.5c1.6 0 2.9-1.6 4-3.6M13.5 9.6C14.6 8.2 15.6 7 17 7h4M18 4l3 3-3 3"),
         "repeat" => (STROKE, "M17 3l3 3-3 3M4 12v-1a5 5 0 0 1 5-5h11M7 21l-3-3 3-3M20 12v1a5 5 0 0 1-5 5H4"),
+        "lyrics" => (STROKE, "M4 6h16M4 10.5h11M4 15h16M4 19.5h8"),
         "repeat-one" => (STROKE, "M17 3l3 3-3 3M4 12v-1a5 5 0 0 1 5-5h11M7 21l-3-3 3-3M20 12v1a5 5 0 0 1-5 5H4M12 10v4"),
         _ => return None,
     };
@@ -56,7 +57,7 @@ mod tests {
     fn every_icon_is_valid_svg() {
         for name in [
             "play", "pause", "next", "prev", "back", "forward", "heart", "heart-filled", "mic",
-            "mic-off", "volume", "volume-off", "shuffle", "repeat", "repeat-one",
+            "mic-off", "volume", "volume-off", "shuffle", "repeat", "repeat-one", "lyrics",
         ] {
             let bytes = Assets.load(&path(name)).unwrap().expect(name);
             let svg = std::str::from_utf8(&bytes).unwrap();

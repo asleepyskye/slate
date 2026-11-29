@@ -21,6 +21,7 @@ pub struct Config {
     pub cider_url: Option<String>,
     pub cider_token: Option<String>,
     pub cider_poll: Duration,
+    pub cider_storefront: String,
     pub ignore_players: Vec<String>,
 }
 
@@ -30,6 +31,7 @@ impl Default for Config {
             cider_url: Some(cider::DEFAULT_URL.to_owned()),
             cider_token: None,
             cider_poll: Duration::from_secs(1),
+            cider_storefront: "us".to_owned(),
             ignore_players: vec!["playerctld".to_owned()],
         }
     }
@@ -82,7 +84,13 @@ impl Media {
             .cider_url
             .map(|url| cider::Client::new(url, cfg.cider_token));
         if let Some(client) = cider.clone() {
-            tokio::spawn(cider::poll(client, cfg.cider_poll, poke.clone(), cider_tx));
+            tokio::spawn(cider::poll(
+                client,
+                cfg.cider_poll,
+                cfg.cider_storefront.clone(),
+                poke.clone(),
+                cider_tx,
+            ));
         }
 
         let (state_tx, state_rx) = watch::channel(State::default());

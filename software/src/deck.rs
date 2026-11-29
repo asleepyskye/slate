@@ -192,6 +192,56 @@ const NEXT: Rect = Rect::new(PANEL_X + 372.0, CONTROLS_Y, 112.0, 112.0);
 const REPEAT: Rect = Rect::new(PANEL_X + PANEL_W - 56.0, CONTROLS_Y + 24.0, 64.0, 64.0);
 const HEART: Rect = Rect::new(W - 112.0, 24.0, 72.0, 72.0);
 
+#[derive(Clone, Copy, Debug)]
+struct MediaLayout {
+    art: Rect,
+    info: Rect,
+    progress: Rect,
+    shuffle: Rect,
+    prev: Rect,
+    play: Rect,
+    next: Rect,
+    repeat: Rect,
+    lyrics: Option<Rect>,
+    icon: f32,
+}
+
+fn media_layout(lyrics: bool) -> MediaLayout {
+    if !lyrics {
+        return MediaLayout {
+            art: ART,
+            info: Rect::new(PANEL_X, ART.y + 8.0, PANEL_W, PROGRESS.y - ART.y - 40.0),
+            progress: PROGRESS,
+            shuffle: SHUFFLE,
+            prev: PREV,
+            play: PLAY,
+            next: NEXT,
+            repeat: REPEAT,
+            lyrics: None,
+            icon: 48.0,
+        };
+    }
+    let x = 56.0;
+    let w = 500.0;
+    let side = 272.0;
+    let y = 560.0;
+    let b = 96.0;
+    let mid = x + w / 2.0;
+    MediaLayout {
+        art: Rect::new(mid - side / 2.0, 104.0, side, side),
+        info: Rect::new(x, 396.0, w, 70.0),
+        progress: Rect::new(x, 494.0, w, 8.0),
+        shuffle: Rect::new(x - 8.0, y + 20.0, 56.0, 56.0),
+        prev: Rect::new(mid - b * 1.5 - 12.0, y, b, b),
+        play: Rect::new(mid - b / 2.0, y, b, b),
+        next: Rect::new(mid + b / 2.0 + 12.0, y, b, b),
+        repeat: Rect::new(x + w - 48.0, y + 20.0, 56.0, 56.0),
+        lyrics: Some(Rect::new(616.0, 104.0, W - 616.0 - 56.0, H - 104.0 - 40.0)),
+        icon: 40.0,
+    }
+}
+const LYRICS: Rect = Rect::new(W - 200.0, 24.0, 72.0, 72.0);
+
 const OUTPUT_PILL: Rect = Rect::new(W - 520.0, 30.0, 480.0, 52.0);
 const MIXER_TRACK_TOP: f32 = CONTENT.y + 72.0;
 const MIXER_TRACK_BOTTOM: f32 = CONTENT.y + CONTENT.h - 64.0;
@@ -214,6 +264,8 @@ pub struct Deck {
     art: Art,
     first_seen: HashMap<u32, Instant>,
     last_second: i64,
+    lyrics_mode: bool,
+    lyric_line: Option<usize>,
 }
 
 fn mmss(d: Duration) -> String {
@@ -346,6 +398,8 @@ impl Deck {
             },
             first_seen: HashMap::new(),
             last_second: 0,
+            lyrics_mode: false,
+            lyric_line: None,
             cfg: cfg.clone(),
         };
         d.reconfigure(cfg);
@@ -436,6 +490,11 @@ impl Deck {
         if self.plugins.poll() {
             changed = true;
         }
+        let line = self.current_lyric().map(|(_, i)| i);
+        if line != self.lyric_line {
+            self.lyric_line = line;
+            changed = true;
+        }
         let at = Instant::now();
         let ids: Vec<u32> = self.services.mixer.playback.iter().map(|s| s.id).collect();
         self.first_seen.retain(|id, _| ids.contains(id));
@@ -450,6 +509,24 @@ impl Deck {
             changed = true;
         }
         changed
+    }
+
+    fn lyrics(&self) -> Option<std::sync::Arc<Vec<media::LyricLine>>> {
+        self.services
+            .now_playing
+            .active
+            .as_ref()?
+            .cider
+            .as_ref()?
+            .lyrics
+            .clone()
+    }
+
+    fn current_lyric(&self) -> Option<(std::sync::Arc<Vec<media::LyricLine>>, usize)> {
+        let lines = self.lyrics()?;
+        let pos = self.services.now_playing.active.as_ref()?.position();
+        let i = media::current_line(&lines, pos)?;
+        Some((lines, i))
     }
 
     fn hit(&self, p: P) -> Option<usize> {
@@ -553,19 +630,23 @@ impl Deck {
         let Some(np) = self.services.now_playing.active.clone() else {
             return;
         };
-        let seek_zone = PROGRESS.grow(28.0);
+        let l = media_layout(self.lyrics_mode && self.lyrics().is_some());
+        let seek_zone = l.progress.grow(28.0);
         match g {
             Gesture::Tap(p) => {
-                let cmd = if PLAY.contains(p) || ART.contains(p) {
+                let cmd = if l.play.contains(p) || l.art.contains(p) {
                     media::Command::PlayPause
-                } else if PREV.contains(p) {
+                } else if l.prev.contains(p) {
                     media::Command::Previous
-                } else if NEXT.contains(p) {
+                } else if l.next.contains(p) {
                     media::Command::Next
-                } else if SHUFFLE.contains(p) && np.shuffle.is_some() {
+                } else if l.shuffle.contains(p) && np.shuffle.is_some() {
                     media::Command::ToggleShuffle
-                } else if REPEAT.contains(p) && np.repeat.is_some() {
+                } else if l.repeat.contains(p) && np.repeat.is_some() {
                     media::Command::CycleRepeat
+                } else if LYRICS.contains(p) && self.lyrics().is_some() {
+                    self.lyrics_mode = !self.lyrics_mode;
+                    return;
                 } else if HEART.contains(p) && np.cider.is_some() {
                     let liked = np.cider.as_ref().and_then(|c| c.liked).unwrap_or(false);
                     media::Command::Rate(if liked {
@@ -574,7 +655,7 @@ impl Deck {
                         media::Rating::Like
                     })
                 } else if seek_zone.contains(p) {
-                    let frac = ((p.x - PROGRESS.x) / PROGRESS.w).clamp(0.0, 1.0);
+                    let frac = ((p.x - l.progress.x) / l.progress.w).clamp(0.0, 1.0);
                     let len = np.track.length.unwrap_or_default();
                     media::Command::SeekTo(len.mul_f32(frac))
                 } else {
@@ -585,13 +666,13 @@ impl Deck {
             Gesture::LongPress(_) => self.services.media(media::Command::CyclePlayer),
             Gesture::DragStart { start, pos } if seek_zone.contains(start) => {
                 self.drag = Some(DragTarget::Seek);
-                self.seek_preview = Some(((pos.x - PROGRESS.x) / PROGRESS.w).clamp(0.0, 1.0));
+                self.seek_preview = Some(((pos.x - l.progress.x) / l.progress.w).clamp(0.0, 1.0));
             }
             Gesture::Drag { pos, .. } if self.drag == Some(DragTarget::Seek) => {
-                self.seek_preview = Some(((pos.x - PROGRESS.x) / PROGRESS.w).clamp(0.0, 1.0));
+                self.seek_preview = Some(((pos.x - l.progress.x) / l.progress.w).clamp(0.0, 1.0));
             }
             Gesture::DragEnd { pos, .. } if self.drag == Some(DragTarget::Seek) => {
-                let frac = ((pos.x - PROGRESS.x) / PROGRESS.w).clamp(0.0, 1.0);
+                let frac = ((pos.x - l.progress.x) / l.progress.w).clamp(0.0, 1.0);
                 let len = np.track.length.unwrap_or_default();
                 self.services.media(media::Command::SeekTo(len.mul_f32(frac)));
                 self.drag = None;
@@ -1236,6 +1317,8 @@ impl Deck {
                 .into_any_element();
         };
         let playing = np.status == media::Status::Playing;
+        let show_lyrics = self.lyrics_mode && self.lyrics().is_some();
+        let l = media_layout(show_lyrics);
         let len = np.track.length.unwrap_or_default();
         let pos = np.position();
         let frac = self.seek_preview.unwrap_or(if len.is_zero() {
@@ -1264,7 +1347,7 @@ impl Deck {
                 if on { accent } else { alpha_u32(c.text, 0.55) },
             ))
         };
-        let knob_x = PROGRESS.x + PROGRESS.w * frac.clamp(0.0, 1.0);
+        let knob_x = l.progress.x + l.progress.w * frac.clamp(0.0, 1.0);
         let (repeat_icon, repeat_on) = match np.repeat {
             Some(media::Repeat::Track) => ("repeat-one", true),
             Some(media::Repeat::Playlist) => ("repeat", true),
@@ -1276,13 +1359,46 @@ impl Deck {
                 .size_full()
                 .object_fit(ObjectFit::Cover)
         }))
-        .child(at(ART).child(art))
-        .child(
+        .child(at(l.art).child(art))
+        .children(self.lyrics().map(|_| {
+            at(LYRICS).flex().items_center().justify_center().child(icon(
+                "lyrics",
+                34.0,
+                if self.lyrics_mode { accent } else { alpha_u32(c.text, 0.7) },
+            ))
+        }))
+        .child(if show_lyrics {
             div()
                 .absolute()
-                .left(px(PANEL_X))
-                .top(px(ART.y + 8.0))
-                .w(px(PANEL_W))
+                .left(px(l.info.x))
+                .top(px(l.info.y))
+                .w(px(l.info.w))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(28.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(c.text))
+                        .truncate()
+                        .child(np.track.title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(20.0))
+                        .text_color(alpha(c.text, 0.75))
+                        .truncate()
+                        .child(np.track.artist()),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .absolute()
+                .left(px(l.info.x))
+                .top(px(l.info.y))
+                .w(px(l.info.w))
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
@@ -1314,14 +1430,16 @@ impl Deck {
                         .text_color(alpha(c.text, 0.5))
                         .truncate()
                         .child(np.track.album.clone()),
-                ),
-        )
-        .child(at(PROGRESS).child(bar(frac, accent, alpha_u32(c.text, 0.18), PROGRESS.h)))
+                )
+                .into_any_element()
+        })
+        .children(l.lyrics.map(|r| self.lyrics_panel(r, accent)))
+        .child(at(l.progress).child(bar(frac, accent, alpha_u32(c.text, 0.18), l.progress.h)))
         .child(
             div()
                 .absolute()
                 .left(px(knob_x - 10.0))
-                .top(px(PROGRESS.y + PROGRESS.h / 2.0 - 10.0))
+                .top(px(l.progress.y + l.progress.h / 2.0 - 10.0))
                 .size(px(20.0))
                 .rounded(px(10.0))
                 .bg(rgb(c.text)),
@@ -1329,9 +1447,9 @@ impl Deck {
         .child(
             div()
                 .absolute()
-                .left(px(PROGRESS.x))
-                .top(px(PROGRESS.y + 22.0))
-                .w(px(PROGRESS.w))
+                .left(px(l.progress.x))
+                .top(px(l.progress.y + 22.0))
+                .w(px(l.progress.w))
                 .flex()
                 .justify_between()
                 .font_family(self.mono.clone())
@@ -1340,19 +1458,19 @@ impl Deck {
                 .child(mmss(shown_pos))
                 .child(if len.is_zero() { String::new() } else { format!("-{}", mmss(len.saturating_sub(shown_pos))) }),
         )
-        .children(np.shuffle.map(|on| small(SHUFFLE, "shuffle", on)))
-        .child(at(PREV).flex().items_center().justify_center().child(icon("prev", 48.0, c.text)))
+        .children(np.shuffle.map(|on| small(l.shuffle, "shuffle", on)))
+        .child(at(l.prev).flex().items_center().justify_center().child(icon("prev", l.icon, c.text)))
         .child(
-            at(PLAY)
-                .rounded(px(PLAY.w / 2.0))
+            at(l.play)
+                .rounded(px(l.play.w / 2.0))
                 .bg(rgb(accent))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(if playing { "pause" } else { "play" }, 52.0, c.bg)),
+                .child(icon(if playing { "pause" } else { "play" }, l.icon + 4.0, c.bg)),
         )
-        .child(at(NEXT).flex().items_center().justify_center().child(icon("next", 48.0, c.text)))
-        .children(np.repeat.map(|_| small(REPEAT, repeat_icon, repeat_on)))
+        .child(at(l.next).flex().items_center().justify_center().child(icon("next", l.icon, c.text)))
+        .children(np.repeat.map(|_| small(l.repeat, repeat_icon, repeat_on)))
         .children(liked.map(|l| {
             at(HEART).flex().items_center().justify_center().child(icon(
                 if l { "heart-filled" } else { "heart" },
@@ -1370,6 +1488,52 @@ impl Deck {
                 .child(icon("back", 32.0, c.text)),
         )
         .into_any_element()
+    }
+
+    fn lyrics_panel(&self, r: Rect, accent: u32) -> AnyElement {
+        let c = self.colors;
+        let lines = self.lyrics().unwrap_or_default();
+        let cur = self.current_lyric().map(|(_, i)| i);
+        let anchor = cur.unwrap_or(0) as isize;
+        let rows: Vec<AnyElement> = (-2isize..=5)
+            .map(|d| {
+                let idx = anchor + d;
+                let text = (idx >= 0)
+                    .then(|| lines.get(idx as usize))
+                    .flatten()
+                    .map(|l| l.text.clone())
+                    .unwrap_or_default();
+                let is_cur = cur.is_some() && d == 0;
+                let fade = match d {
+                    0 if cur.is_some() => 1.0,
+                    -1 | 1 => 0.5,
+                    -2 | 2 => 0.32,
+                    _ => 0.2,
+                };
+                let size = if is_cur { 40.0 } else { 26.0 };
+                let row = div()
+                    .text_size(px(size))
+                    .line_height(px(size * 1.22))
+                    .text_color(if is_cur { rgb(c.text).into() } else { alpha(c.text, fade) })
+                    .line_clamp(2)
+                    .child(text);
+                if is_cur {
+                    row.font_weight(FontWeight::BOLD).into_any_element()
+                } else {
+                    row.into_any_element()
+                }
+            })
+            .collect();
+        at(r)
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(16.0))
+            .children((cur.is_none()).then(|| {
+                div().text_size(px(30.0)).text_color(rgb(accent)).child("♪")
+            }))
+            .children(rows)
+            .into_any_element()
     }
 
     fn full_mixer(&self) -> AnyElement {
@@ -1754,13 +1918,18 @@ mod tests {
 
     #[test]
     fn media_hit_targets_dont_overlap() {
-        let targets = [SHUFFLE, PREV, PLAY, NEXT, REPEAT];
-        for (i, a) in targets.iter().enumerate() {
-            for b in &targets[i + 1..] {
-                let overlap = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-                assert!(!overlap, "{a:?} overlaps {b:?}");
+        for lyrics in [false, true] {
+            let l = media_layout(lyrics);
+            let mut targets = vec![l.shuffle, l.prev, l.play, l.next, l.repeat, l.progress.grow(28.0), l.art];
+            targets.extend(l.lyrics);
+            for (i, a) in targets.iter().enumerate() {
+                for b in &targets[i + 1..] {
+                    let overlap =
+                        a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+                    assert!(!overlap, "lyrics={lyrics}: {a:?} overlaps {b:?}");
+                }
+                assert!(a.x >= 0.0 && a.x + a.w <= W && a.y + a.h <= H, "{a:?}");
             }
-            assert!(a.x + a.w <= W && a.y + a.h <= H);
         }
     }
 }

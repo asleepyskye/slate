@@ -46,6 +46,7 @@ impl Services {
                         .unwrap_or_else(|| media::cider::DEFAULT_URL.into())
                 }),
                 cider_token: cfg.cider.token(),
+                cider_storefront: cfg.cider.storefront.clone().unwrap_or_else(|| "us".into()),
                 ..media::Config::default()
             }))
             .map_err(|e| eprintln!("media: disabled: {e}"))

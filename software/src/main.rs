@@ -28,12 +28,13 @@ struct Args {
     page: Option<usize>,
     usb: bool,
     taps: Vec<P>,
+    tap_every: u32,
     splash: Option<PathBuf>,
     debug_touch: bool,
     device_preview: bool,
 }
 
-const HELP: &str = "slate [--config FILE] [--no-usb] [--png OUT.png [--frames N] [--page N] [--tap X,Y]...] [--splash OUT.jpg] [--debug-touch] [--device-preview]";
+const HELP: &str = "slate [--config FILE] [--no-usb] [--png OUT.png [--frames N] [--page N] [--tap X,Y]... [--tap-every FRAMES]] [--splash OUT.jpg] [--debug-touch] [--device-preview]";
 
 fn args() -> anyhow::Result<Args> {
     let mut a = Args {
@@ -43,6 +44,7 @@ fn args() -> anyhow::Result<Args> {
         page: None,
         usb: true,
         taps: Vec::new(),
+        tap_every: 1,
         splash: None,
         debug_touch: false,
         device_preview: false,
@@ -58,6 +60,7 @@ fn args() -> anyhow::Result<Args> {
             "--no-usb" => a.usb = false,
             "--debug-touch" => a.debug_touch = true,
             "--device-preview" => a.device_preview = true,
+            "--tap-every" => a.tap_every = val()?.parse::<u32>()?.max(1),
             "--splash" => a.splash = Some(val()?.into()),
             "--tap" => {
                 let v = val()?;
@@ -229,7 +232,7 @@ fn main() -> anyhow::Result<()> {
             }
             gestures.extend(recognizer.touch(logical, start));
         }
-        if frame_no >= 1 {
+        if frame_no >= 1 && (tap_down || (frame_no - 1) % a.tap_every == 0) {
             if tap_down {
                 gestures.extend(recognizer.touch(None, start));
                 tap_down = false;
@@ -281,7 +284,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        if a.png.is_some() && frame_no + 1 >= a.frames.max(1) + 2 * a.taps.len() as u32 + 1 {
+        if a.png.is_some() && frame_no + 1 >= a.frames.max(1) + (a.tap_every + 1) * a.taps.len() as u32 + 1 {
             if let (Some(out), Some(raw)) = (&a.png, &last_raw) {
                 let img = image::RgbaImage::from_raw(cfg.width, cfg.height, raw.clone())
                     .ok_or_else(|| anyhow::anyhow!("bad frame size"))?;

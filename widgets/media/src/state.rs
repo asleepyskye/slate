@@ -139,6 +139,17 @@ pub struct QueueItem {
     pub artist: String,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct LyricLine {
+    pub start: Duration,
+    pub end: Duration,
+    pub text: String,
+}
+
+pub fn current_line(lines: &[LyricLine], at: Duration) -> Option<usize> {
+    lines.iter().rposition(|l| l.start <= at)
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CiderExtras {
     pub liked: Option<bool>,
@@ -146,6 +157,7 @@ pub struct CiderExtras {
     pub has_lyrics: bool,
     pub has_synced_lyrics: bool,
     pub queue: Vec<QueueItem>,
+    pub lyrics: Option<Arc<Vec<LyricLine>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -284,6 +296,20 @@ mod tests {
         assert_eq!(pick(&paused, None), Some(PlayerId::Mpris("b".into())));
 
         assert_eq!(pick(&[], None), None);
+    }
+
+    #[test]
+    fn current_line_tracks_position() {
+        let l = |s: u64, e: u64| LyricLine {
+            start: Duration::from_secs(s),
+            end: Duration::from_secs(e),
+            text: String::new(),
+        };
+        let lines = [l(2, 4), l(4, 7), l(9, 12)];
+        assert_eq!(current_line(&lines, Duration::from_secs(1)), None);
+        assert_eq!(current_line(&lines, Duration::from_secs(3)), Some(0));
+        assert_eq!(current_line(&lines, Duration::from_secs(8)), Some(1));
+        assert_eq!(current_line(&lines, Duration::from_secs(60)), Some(2));
     }
 
     #[test]

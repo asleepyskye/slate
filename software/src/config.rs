@@ -142,6 +142,7 @@ pub struct Cider {
     pub url: Option<String>,
     pub token: Option<String>,
     pub token_file: Option<PathBuf>,
+    pub storefront: Option<String>,
 }
 
 impl Cider {
