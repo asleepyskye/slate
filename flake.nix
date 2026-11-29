@@ -13,7 +13,11 @@
     nci.inputs.nixpkgs.follows = "nixpkgs";
     nci.inputs.dream2nix.follows = "d2n";
     nci.inputs.treefmt.follows = "treefmt";
+    nci.inputs.rust-overlay.follows = "rust-overlay";
+    rust-overlay.url = "github:oxalica/rust-overlay";
+    rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
     # esp
+    nixpkgs-esp.url = "https://releases.nixos.org/nixpkgs/nixpkgs-26.11pre1078010.b6c98e9e6633/nixexprs.tar.xz";
     esp-dev.url = "github:mirrexagon/nixpkgs-esp-dev";
     # misc
     treefmt.url = "github:numtide/treefmt-nix";
@@ -36,7 +40,20 @@
           ...
         }:
         let
-          esp-idf = pkgs.esp-idf-full.override {
+          pkgsEsp = import inp.nixpkgs-esp {
+            inherit system;
+            overlays = [
+              inp.rust-overlay.overlays.default
+              inp.esp-dev.overlays.default
+              (final: prev: {
+                python310 = prev.python314;
+              })
+            ];
+            config.permittedInsecurePackages = [
+              "python3.14-ecdsa-0.19.2"
+            ];
+          };
+          esp-idf = pkgsEsp.esp-idf-full.override {
             rev = "v5.5.2";
             toolsToInclude = [
               "riscv32-esp-elf"
@@ -50,13 +67,7 @@
           _module.args.pkgs = import inp.nixpkgs {
             inherit system;
             overlays = [
-              inp.esp-dev.overlays.default
-              (final: prev: {
-                python310 = prev.python314;
-              })
-            ];
-            config.permittedInsecurePackages = [
-              "python3.14-ecdsa-0.19.2"
+              inp.rust-overlay.overlays.default
             ];
           };
           nci = {
@@ -80,7 +91,27 @@
               wayland
               libxkbcommon
               libGL
+              vulkan-loader
+              pkg-config
+              dbus
+              pipewire
+              wireplumber
+            ];
+            shellHook = ''
+              export LD_LIBRARY_PATH=${
+                pkgs.lib.makeLibraryPath [
+                  pkgs.wayland
+                  pkgs.libxkbcommon
+                  pkgs.libGL
+                  pkgs.vulkan-loader
+                ]
+              }:$LD_LIBRARY_PATH
+            '';
+          };
 
+          devShells.firmware = pkgsEsp.mkShell {
+            buildInputs = with pkgsEsp; [
+              (rust-bin.fromRustupToolchainFile ./firmware/rust-toolchain.toml)
               esp-idf
               espflash
               ldproxy
@@ -90,8 +121,7 @@
               python314
             ];
             shellHook = ''
-              export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath [ pkgs.wayland pkgs.libxkbcommon pkgs.libGL ]}:$LD_LIBRARY_PATH
-              export LIBCLANG_PATH="${pkgs.libclang.lib}/lib"
+              export LIBCLANG_PATH="${pkgsEsp.libclang.lib}/lib"
               export ESP_IDF_TOOLS_INSTALL_DIR=fromenv
               export ESP_IDF_VERSION=5.5.2
               export MCU=esp32p4
