@@ -1,5 +1,7 @@
 fps = 30
-quality = 80
+quality = 90
+chroma = "444"
+panel = "auto"
 rotation = 270
 font = "system"
 mono_font = "system"

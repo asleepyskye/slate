@@ -39,7 +39,11 @@ impl Decoder {
             }
 
             let decoder_cfg = sys::jpeg_decode_cfg_t {
-                output_format: sys::jpeg_dec_output_format_t_JPEG_DECODE_OUT_FORMAT_RGB565,
+                output_format: if cfg!(feature = "rgb565") {
+                    sys::jpeg_dec_output_format_t_JPEG_DECODE_OUT_FORMAT_RGB565
+                } else {
+                    sys::jpeg_dec_output_format_t_JPEG_DECODE_OUT_FORMAT_RGB888
+                },
                 rgb_order: sys::jpeg_dec_rgb_element_order_t_JPEG_DEC_RGB_ELEMENT_ORDER_BGR,
                 conv_std: sys::jpeg_yuv_rgb_conv_std_t_JPEG_YUV_RGB_CONV_STD_BT601,
                 ..Default::default()

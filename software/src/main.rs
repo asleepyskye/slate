@@ -30,9 +30,10 @@ struct Args {
     taps: Vec<P>,
     splash: Option<PathBuf>,
     debug_touch: bool,
+    device_preview: bool,
 }
 
-const HELP: &str = "slate [--config FILE] [--no-usb] [--png OUT.png [--frames N] [--page N] [--tap X,Y]...] [--splash OUT.jpg] [--debug-touch]";
+const HELP: &str = "slate [--config FILE] [--no-usb] [--png OUT.png [--frames N] [--page N] [--tap X,Y]...] [--splash OUT.jpg] [--debug-touch] [--device-preview]";
 
 fn args() -> anyhow::Result<Args> {
     let mut a = Args {
@@ -44,6 +45,7 @@ fn args() -> anyhow::Result<Args> {
         taps: Vec::new(),
         splash: None,
         debug_touch: false,
+        device_preview: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -55,6 +57,7 @@ fn args() -> anyhow::Result<Args> {
             "--page" => a.page = Some(val()?.parse()?),
             "--no-usb" => a.usb = false,
             "--debug-touch" => a.debug_touch = true,
+            "--device-preview" => a.device_preview = true,
             "--splash" => a.splash = Some(val()?.into()),
             "--tap" => {
                 let v = val()?;
@@ -84,21 +87,35 @@ fn native_to_logical(cfg: &config::Config, t: &lib::protocol::TouchInput) -> Opt
     Some(P::new(lx as f32, ly as f32))
 }
 
+struct EncodeJob {
+    img: image::RgbaImage,
+    rotation: Rotation,
+    quality: u8,
+    chroma: frame::Chroma,
+    panel: frame::Panel,
+}
+
 fn spawn_encoder(
-    input: Arc<Slot<(image::RgbaImage, Rotation, u8)>>,
+    input: Arc<Slot<EncodeJob>>,
     output: Arc<Slot<Vec<u8>>>,
+    pixel_format: Arc<std::sync::atomic::AtomicU8>,
     stats: mpsc::Sender<Duration>,
 ) {
     std::thread::Builder::new()
         .name("encoder".into())
         .spawn(move || {
             loop {
-                let Some((img, rot, q)) = input.take_timeout(Duration::from_secs(1)) else {
+                let Some(job) = input.take_timeout(Duration::from_secs(1)) else {
                     continue;
                 };
                 let start = Instant::now();
-                let (rgb, w, h) = frame::rotate_to_rgb(img.as_raw(), img.width(), img.height(), rot);
-                match frame::encode_jpeg(&rgb, w, h, q) {
+                let (mut rgb, w, h) =
+                    frame::rotate_to_rgb(job.img.as_raw(), job.img.width(), job.img.height(), job.rotation);
+                let reported = pixel_format.load(std::sync::atomic::Ordering::Relaxed);
+                if job.panel.resolve(reported) == frame::Panel::Rgb565 {
+                    frame::dither_565(&mut rgb, w);
+                }
+                match frame::encode_jpeg(&rgb, w, h, job.quality, job.chroma) {
                     Ok(jpeg) => {
                         output.put(jpeg);
                         let _ = stats.send(start.elapsed());
@@ -151,11 +168,23 @@ fn main() -> anyhow::Result<()> {
         .then(|| a.png.is_none())
         .filter(|&b| b)
         .map(|_| usb::spawn(touch_tx));
-    let to_encode: Arc<Slot<(image::RgbaImage, Rotation, u8)>> = Arc::default();
+    let to_encode: Arc<Slot<EncodeJob>> = Arc::default();
     let (enc_tx, enc_rx) = mpsc::channel();
     if let Some(link) = &link {
-        spawn_encoder(to_encode.clone(), link.frames.clone(), enc_tx);
+        spawn_encoder(
+            to_encode.clone(),
+            link.frames.clone(),
+            link.pixel_format.clone(),
+            enc_tx,
+        );
     }
+    let job = |img: image::RgbaImage, cfg: &config::Config| EncodeJob {
+        img,
+        rotation: cfg.rotation,
+        quality: cfg.quality,
+        chroma: cfg.chroma,
+        panel: cfg.panel,
+    };
 
     let mut recognizer = Recognizer::new(Tuning::default());
     let mut last_tick = Instant::now();
@@ -246,7 +275,7 @@ fn main() -> anyhow::Result<()> {
             if changed {
                 last_raw = Some(img.as_raw().clone());
                 if link.is_some() {
-                    to_encode.put((img, cfg.rotation, cfg.quality));
+                    to_encode.put(job(img, &cfg));
                     last_sent = start;
                 }
             }
@@ -254,10 +283,17 @@ fn main() -> anyhow::Result<()> {
 
         if a.png.is_some() && frame_no + 1 >= a.frames.max(1) + 2 * a.taps.len() as u32 + 1 {
             if let (Some(out), Some(raw)) = (&a.png, &last_raw) {
-                image::RgbaImage::from_raw(cfg.width, cfg.height, raw.clone())
-                    .ok_or_else(|| anyhow::anyhow!("bad frame size"))?
-                    .save(out)?;
-                eprintln!("wrote {}", out.display());
+                let img = image::RgbaImage::from_raw(cfg.width, cfg.height, raw.clone())
+                    .ok_or_else(|| anyhow::anyhow!("bad frame size"))?;
+                if a.device_preview {
+                    let (sim, bytes) =
+                        frame::device_view(&img, cfg.rotation, cfg.quality, cfg.chroma, cfg.panel)?;
+                    sim.save(out)?;
+                    eprintln!("wrote {} (device preview, jpeg {} bytes)", out.display(), bytes);
+                } else {
+                    img.save(out)?;
+                    eprintln!("wrote {}", out.display());
+                }
             }
             return Ok(());
         }
@@ -267,7 +303,7 @@ fn main() -> anyhow::Result<()> {
             && start.duration_since(last_sent) > Duration::from_secs(2)
             && let Some(img) = image::RgbaImage::from_raw(cfg.width, cfg.height, raw.clone())
         {
-            to_encode.put((img, cfg.rotation, cfg.quality));
+            to_encode.put(job(img, &cfg));
             last_sent = start;
         }
 

@@ -115,7 +115,15 @@ impl Sendable for DirectFrame {
 
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 #[repr(C)]
-pub struct Config {}
+pub struct Config {
+    pub pixel_format: u8,
+    pub _reserved: [u8; 3],
+    pub width: u16,
+    pub height: u16,
+}
+
+pub const PIXEL_RGB565: u8 = 1;
+pub const PIXEL_RGB888: u8 = 2;
 impl Sendable for Config {
     fn kind(&self) -> MsgKind {
         MsgKind::Config

@@ -9,7 +9,7 @@ use crate::{
         Receiver,
     },
 };
-use lib::protocol::{TouchInput, TouchPoint};
+use lib::protocol::{Config, TouchInput, TouchPoint};
 
 mod decoder;
 mod display;
@@ -50,6 +50,19 @@ fn main() -> Result<(), EspError> {
     )?;
 
     std::thread::spawn(move || -> Result<(), EspError> { recv.run() });
+
+    std::thread::spawn(|| {
+        let info = Config {
+            pixel_format: Display::PIXEL_FORMAT,
+            _reserved: [0; 3],
+            width: Display::WIDTH as u16,
+            height: Display::HEIGHT as u16,
+        };
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let _ = crate::usb::send(&info);
+        }
+    });
 
     std::thread::spawn(move || -> Result<(), EspError> {
         unsafe {

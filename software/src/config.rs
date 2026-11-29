@@ -3,7 +3,7 @@ use std::time::SystemTime;
 
 use serde::Deserialize;
 
-use crate::frame::Rotation;
+use crate::frame::{Chroma, Panel, Rotation};
 
 pub const DEFAULT: &str = include_str!("../default-config.toml");
 
@@ -14,6 +14,8 @@ pub struct Config {
     pub height: u32,
     pub fps: u32,
     pub quality: u8,
+    pub chroma: Chroma,
+    pub panel: Panel,
     pub rotation: Rotation,
     pub font: String,
     pub mono_font: String,
@@ -31,7 +33,9 @@ impl Default for Config {
             width: 1280,
             height: 720,
             fps: 30,
-            quality: 80,
+            quality: 90,
+            chroma: Chroma::S444,
+            panel: Panel::Auto,
             rotation: Rotation::R270,
             font: "system".into(),
             mono_font: "system".into(),

@@ -19,6 +19,12 @@ pub struct Display {
 impl Display {
     pub const WIDTH: usize = 720;
     pub const HEIGHT: usize = 1280;
+    pub const BYTES_PER_PIXEL: usize = if cfg!(feature = "rgb565") { 2 } else { 3 };
+    pub const PIXEL_FORMAT: u8 = if cfg!(feature = "rgb565") {
+        lib::protocol::PIXEL_RGB565
+    } else {
+        lib::protocol::PIXEL_RGB888
+    };
     pub fn new() -> Result<Self, EspError> {
         unsafe {
             let mut ldo_mipi_phy: sys::esp_ldo_channel_handle_t = std::ptr::null_mut();
@@ -53,7 +59,15 @@ impl Display {
             ))?;
 
             let mut panel_handle: sys::esp_lcd_panel_handle_t = std::ptr::null_mut();
-            let dpi_cfg = sys::rs_hx8394_dpi_config();
+            #[allow(unused_mut)]
+            let mut dpi_cfg = sys::rs_hx8394_dpi_config();
+            #[cfg(not(feature = "rgb565"))]
+            {
+                dpi_cfg.pixel_format = sys::lcd_color_rgb_pixel_format_t_LCD_COLOR_PIXEL_FORMAT_RGB888;
+                dpi_cfg.in_color_format = sys::lcd_color_format_t_LCD_COLOR_FMT_RGB888;
+                dpi_cfg.out_color_format = sys::lcd_color_format_t_LCD_COLOR_FMT_RGB888;
+                dpi_cfg.dpi_clock_freq_mhz = 40;
+            }
             let mut vendor_cfg = sys::hx8394_vendor_config_t {
                 init_cmds: std::ptr::null(),
                 init_cmds_size: 0,
@@ -68,7 +82,7 @@ impl Display {
                 __bindgen_anon_1: sys::esp_lcd_panel_dev_config_t__bindgen_ty_1 {
                     rgb_ele_order: sys::lcd_rgb_element_order_t_LCD_RGB_ELEMENT_ORDER_RGB,
                 },
-                bits_per_pixel: 16,
+                bits_per_pixel: (Display::BYTES_PER_PIXEL * 8) as u32,
                 vendor_config: &mut vendor_cfg as *mut _ as *mut core::ffi::c_void,
                 ..Default::default()
             };
@@ -105,7 +119,7 @@ impl Display {
     {
         let back = 1 - self.front;
         let fb = self.fbs[back];
-        let size = Display::WIDTH * Display::HEIGHT * 2;
+        let size = Display::WIDTH * Display::HEIGHT * Display::BYTES_PER_PIXEL;
         unsafe {
             let output = f(fb as *mut u8, size)?;
             esp!(sys::esp_cache_msync(

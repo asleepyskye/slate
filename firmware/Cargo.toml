@@ -18,6 +18,9 @@ remote_component = { name = "espressif/esp_lcd_touch_gt911", version = "*" }
 component_dirs = ["shim"]
 bindings_header = "shim/shim.h"
 
+[features]
+rgb565 = []
+
 [build-dependencies]
 embuild = { version = "0.33", features = ["espidf"] }
 

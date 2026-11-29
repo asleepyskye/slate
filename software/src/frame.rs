@@ -2,6 +2,48 @@ use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum Chroma {
+    #[serde(rename = "420")]
+    S420,
+    #[serde(rename = "422")]
+    S422,
+    #[default]
+    #[serde(rename = "444")]
+    S444,
+}
+
+impl Chroma {
+    fn factor(self) -> SamplingFactor {
+        match self {
+            Self::S420 => SamplingFactor::F_2_2,
+            Self::S422 => SamplingFactor::F_2_1,
+            Self::S444 => SamplingFactor::F_1_1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum Panel {
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "rgb565")]
+    Rgb565,
+    #[serde(rename = "rgb888")]
+    Rgb888,
+}
+
+impl Panel {
+    pub fn resolve(self, reported: u8) -> Panel {
+        match (self, reported) {
+            (Panel::Auto, lib::protocol::PIXEL_RGB888) => Panel::Rgb888,
+            (Panel::Auto, _) => Panel::Rgb565,
+            (p, _) => p,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "u16")]
 pub enum Rotation {
     R0,
@@ -32,7 +74,6 @@ impl Rotation {
         }
     }
 
-    #[cfg(test)]
     pub fn forward(self, w: u32, h: u32, x: u32, y: u32) -> (u32, u32) {
         match self {
             Self::R0 => (x, y),
@@ -66,12 +107,68 @@ pub fn rotate_to_rgb(rgba: &[u8], w: u32, h: u32, rot: Rotation) -> (Vec<u8>, u3
     (out, ow, oh)
 }
 
-pub fn encode_jpeg(rgb: &[u8], w: u32, h: u32, quality: u8) -> anyhow::Result<Vec<u8>> {
+pub fn encode_jpeg(
+    rgb: &[u8],
+    w: u32,
+    h: u32,
+    quality: u8,
+    chroma: Chroma,
+) -> anyhow::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(rgb.len() / 8);
     let mut enc = Encoder::new(&mut out, quality.clamp(1, 100));
-    enc.set_sampling_factor(SamplingFactor::R_4_2_0);
+    enc.set_sampling_factor(chroma.factor());
     enc.encode(rgb, w as u16, h as u16, ColorType::Rgb)?;
     Ok(out)
+}
+
+const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+
+pub fn dither_565(rgb: &mut [u8], w: u32) {
+    for (i, px) in rgb.chunks_exact_mut(3).enumerate() {
+        let x = (i as u32 % w) as usize;
+        let y = (i as u32 / w) as usize;
+        let t = BAYER[y & 3][x & 3] as f32 / 16.0;
+        for (c, bits) in [(0usize, 5u32), (1, 6), (2, 5)] {
+            let step = (1u32 << (8 - bits)) as f32;
+            let levels = ((1u32 << bits) - 1) as f32;
+            let v = px[c] as f32 / step;
+            let q = (v.floor() + if v.fract() > t { 1.0 } else { 0.0 }).min(levels);
+            px[c] = (q * step + step / 2.0).min(255.0) as u8;
+        }
+    }
+}
+
+pub fn device_view(
+    frame: &image::RgbaImage,
+    rot: Rotation,
+    quality: u8,
+    chroma: Chroma,
+    panel: Panel,
+) -> anyhow::Result<(image::RgbaImage, usize)> {
+    let (w, h) = frame.dimensions();
+    let (mut rgb, ow, oh) = rotate_to_rgb(frame.as_raw(), w, h, rot);
+    if panel.resolve(0) == Panel::Rgb565 {
+        dither_565(&mut rgb, ow);
+    }
+    let jpeg = encode_jpeg(&rgb, ow, oh, quality, chroma)?;
+    let decoded = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)?.to_rgb8();
+    let mut out = image::RgbaImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let (nx, ny) = rot.forward(w, h, x, y);
+            let p = decoded.get_pixel(nx, ny).0;
+            let q = match panel.resolve(0) {
+                Panel::Rgb888 | Panel::Auto => p,
+                Panel::Rgb565 => [
+                    (p[0] >> 3) << 3 | p[0] >> 5,
+                    (p[1] >> 2) << 2 | p[1] >> 6,
+                    (p[2] >> 3) << 3 | p[2] >> 5,
+                ],
+            };
+            out.put_pixel(x, y, image::Rgba([q[0], q[1], q[2], 255]));
+        }
+    }
+    Ok((out, jpeg.len()))
 }
 
 #[cfg(test)]
@@ -121,12 +218,58 @@ mod tests {
     fn encodes_a_baseline_jpeg() {
         let (w, h) = (720u32, 1280u32);
         let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i % 251) as u8).collect();
-        let jpg = encode_jpeg(&rgb, w, h, 85).unwrap();
+        let jpg = encode_jpeg(&rgb, w, h, 85, Chroma::S420).unwrap();
         assert_eq!(&jpg[..2], &[0xFF, 0xD8]);
         assert_eq!(&jpg[jpg.len() - 2..], &[0xFF, 0xD9]);
         assert!(jpg.windows(2).any(|m| m == [0xFF, 0xC0]), "baseline SOF0");
         assert!(!jpg.windows(2).any(|m| m == [0xFF, 0xC2]), "not progressive");
         assert!(jpg.len() < lib::protocol::MAX_BODY_LEN as usize);
+    }
+
+    #[test]
+    fn device_view_round_trips_orientation() {
+        let mut img = image::RgbaImage::from_pixel(64, 32, image::Rgba([0, 0, 0, 255]));
+        for y in 0..8 {
+            for x in 0..8 {
+                img.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        for rot in ALL {
+            let (out, size) = device_view(&img, rot, 90, Chroma::S444, Panel::Rgb565).unwrap();
+            assert_eq!(out.dimensions(), (64, 32));
+            assert!(size > 0);
+            assert!(out.get_pixel(2, 2)[0] > 200, "{rot:?}");
+            assert!(out.get_pixel(60, 28)[0] < 40, "{rot:?}");
+        }
+    }
+
+    #[test]
+    fn panel_565_quantises() {
+        let img = image::RgbaImage::from_pixel(16, 16, image::Rgba([13, 13, 13, 255]));
+        let (q, _) = device_view(&img, Rotation::R0, 100, Chroma::S444, Panel::Rgb565).unwrap();
+        let p = q.get_pixel(8, 8);
+        assert_eq!(p[0] & 0b111, p[0] >> 5);
+        assert_eq!(p[1] & 0b11, p[1] >> 6);
+    }
+
+    #[test]
+    fn dither_lands_mid_bucket() {
+        let mut rgb = vec![100u8; 4 * 4 * 3];
+        dither_565(&mut rgb, 4);
+        for px in rgb.chunks_exact(3) {
+            assert_eq!(px[0] % 8, 4, "red sits mid-bucket");
+            assert_eq!(px[1] % 4, 2, "green sits mid-bucket");
+            assert!((px[0] as i32 - 100).abs() <= 8);
+        }
+        let reds: std::collections::HashSet<u8> = rgb.chunks_exact(3).map(|p| p[0]).collect();
+        assert_eq!(reds.len(), 2, "a between-levels value dithers across two levels");
+    }
+
+    #[test]
+    fn panel_auto_follows_the_device() {
+        assert_eq!(Panel::Auto.resolve(0), Panel::Rgb565);
+        assert_eq!(Panel::Auto.resolve(lib::protocol::PIXEL_RGB888), Panel::Rgb888);
+        assert_eq!(Panel::Rgb565.resolve(lib::protocol::PIXEL_RGB888), Panel::Rgb565);
     }
 
     #[test]

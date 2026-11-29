@@ -52,8 +52,17 @@ fn direct_frame() {
 
 #[test]
 fn config() {
-    let (_, mda, _) = roundtrip(&Config {}, &[]);
-    assert!(matches!(mda, Metadata::Config(_)));
+    let (_, mda, _) = roundtrip(
+        &Config {
+            pixel_format: PIXEL_RGB888,
+            _reserved: [0; 3],
+            width: 720,
+            height: 1280,
+        },
+        &[],
+    );
+    let Metadata::Config(c) = mda else { panic!("{mda:?}") };
+    assert_eq!((c.pixel_format, c.width, c.height), (PIXEL_RGB888, 720, 1280));
 }
 
 #[test]

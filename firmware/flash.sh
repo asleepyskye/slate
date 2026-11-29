@@ -4,15 +4,17 @@ cd "$(dirname "$0")"
 
 profile=release
 monitor=0
+features=()
 for arg in "$@"; do
   case "$arg" in
     --debug) profile=debug ;;
     --monitor) monitor=1 ;;
-    *) echo "usage: flash.sh [--debug] [--monitor]" >&2; exit 2 ;;
+    --rgb565) features=(--features rgb565) ;;
+    *) echo "usage: flash.sh [--debug] [--monitor] [--rgb565]" >&2; exit 2 ;;
   esac
 done
 
-if [ "$profile" = release ]; then cargo build --release; else cargo build; fi
+if [ "$profile" = release ]; then cargo build --release "${features[@]}"; else cargo build "${features[@]}"; fi
 
 out=target/riscv32imafc-esp-espidf/$profile
 python -m esptool --chip esp32p4 elf2image --flash_size 16MB --flash_mode qio -o "$out/firmware.bin" "$out/firmware"

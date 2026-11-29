@@ -4,7 +4,7 @@ use nusb::io::{EndpointRead, EndpointWrite};
 use nusb::transfer::{Bulk, In, Out};
 use nusb::{Interface, MaybeFuture, list_devices};
 use std::io::{Error, ErrorKind, IoSlice, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -54,10 +54,18 @@ impl SlateDevice {
     }
 }
 
-#[derive(Default)]
 pub struct Slot<T> {
     value: Mutex<Option<T>>,
     cv: Condvar,
+}
+
+impl<T> Default for Slot<T> {
+    fn default() -> Self {
+        Self {
+            value: Mutex::new(None),
+            cv: Condvar::new(),
+        }
+    }
 }
 
 impl<T> Slot<T> {
@@ -76,9 +84,15 @@ impl<T> Slot<T> {
 pub struct Link {
     pub frames: Arc<Slot<Vec<u8>>>,
     pub connected: Arc<AtomicBool>,
+    pub pixel_format: Arc<AtomicU8>,
 }
 
-fn read_touches(mut reader: EndpointRead<Bulk>, touches: Sender<TouchInput>, alive: Arc<AtomicBool>) {
+fn read_touches(
+    mut reader: EndpointRead<Bulk>,
+    touches: Sender<TouchInput>,
+    alive: Arc<AtomicBool>,
+    pixel_format: Arc<AtomicU8>,
+) {
     let mut parser = Parser::new();
     let mut buf = [0u8; 512];
     while alive.load(Ordering::Relaxed) {
@@ -86,10 +100,21 @@ fn read_touches(mut reader: EndpointRead<Bulk>, touches: Sender<TouchInput>, ali
             Ok(0) => {}
             Ok(n) => {
                 for msg in parser.feed(&buf[..n]) {
-                    if let Metadata::TouchInput(t) = msg.metadata
-                        && touches.send(t).is_err()
-                    {
-                        return;
+                    match msg.metadata {
+                        Metadata::TouchInput(t) => {
+                            if touches.send(t).is_err() {
+                                return;
+                            }
+                        }
+                        Metadata::Config(c) => {
+                            if pixel_format.swap(c.pixel_format, Ordering::Relaxed) != c.pixel_format {
+                                eprintln!(
+                                    "usb: device is {}x{}, pixel format {}",
+                                    c.width, c.height, c.pixel_format
+                                );
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -103,14 +128,20 @@ fn read_touches(mut reader: EndpointRead<Bulk>, touches: Sender<TouchInput>, ali
     alive.store(false, Ordering::Relaxed);
 }
 
-fn serve(mut dev: SlateDevice, frames: &Slot<Vec<u8>>, touches: &Sender<TouchInput>) {
+fn serve(
+    mut dev: SlateDevice,
+    frames: &Slot<Vec<u8>>,
+    touches: &Sender<TouchInput>,
+    pixel_format: &Arc<AtomicU8>,
+) {
     let alive = Arc::new(AtomicBool::new(true));
     let reader = dev.reader.take().expect("reader");
     let reader_alive = alive.clone();
     let touches = touches.clone();
+    let pf = pixel_format.clone();
     let reader = std::thread::Builder::new()
         .name("usb-rx".into())
-        .spawn(move || read_touches(reader, touches, reader_alive))
+        .spawn(move || read_touches(reader, touches, reader_alive, pf))
         .expect("spawn usb-rx");
     while alive.load(Ordering::Relaxed) {
         let Some(jpeg) = frames.take_timeout(Duration::from_millis(250)) else {
@@ -128,9 +159,11 @@ fn serve(mut dev: SlateDevice, frames: &Slot<Vec<u8>>, touches: &Sender<TouchInp
 pub fn spawn(touches: Sender<TouchInput>) -> Link {
     let frames: Arc<Slot<Vec<u8>>> = Arc::default();
     let connected = Arc::new(AtomicBool::new(false));
+    let pixel_format = Arc::new(AtomicU8::new(0));
     let link = Link {
         frames: frames.clone(),
         connected: connected.clone(),
+        pixel_format: pixel_format.clone(),
     };
     std::thread::Builder::new()
         .name("usb".into())
@@ -142,8 +175,9 @@ pub fn spawn(touches: Sender<TouchInput>) -> Link {
                         eprintln!("usb: slate connected");
                         announced = false;
                         connected.store(true, Ordering::Relaxed);
-                        serve(dev, &frames, &touches);
+                        serve(dev, &frames, &touches, &pixel_format);
                         connected.store(false, Ordering::Relaxed);
+                        pixel_format.store(0, Ordering::Relaxed);
                         eprintln!("usb: slate disconnected");
                     }
                     Err(e) => {
