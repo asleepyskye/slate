@@ -177,6 +177,8 @@ pub enum TileKind {
         path: PathBuf,
         #[serde(default)]
         config: toml::Table,
+        #[serde(default)]
+        allow: Vec<String>,
     },
 }
 

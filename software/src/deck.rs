@@ -615,7 +615,7 @@ impl Deck {
                     .position(|p| std::ptr::eq(p, t))
                     .unwrap_or(0);
                 self.plugins
-                    .render(self.page, idx, w, h, c.text, c.muted, c.accent)
+                    .render(self.page, idx, w, h, c.text, c.muted, c.accent, c.warn)
                     .unwrap_or_else(|| {
                         div()
                             .size_full()

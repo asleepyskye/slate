@@ -1,0 +1,61 @@
+package slate:plugin@0.1.0;
+
+interface types {
+    record size {
+        width: f32,
+        height: f32,
+    }
+
+    enum color {
+        text,
+        muted,
+        accent,
+        warn,
+    }
+
+    record text-node {
+        content: string,
+        size: f32,
+        color: color,
+        bold: bool,
+    }
+
+    variant node-kind {
+        column,
+        row,
+        text(text-node),
+        bar(f32),
+        spacer,
+    }
+
+    record node {
+        parent: option<u32>,
+        kind: node-kind,
+    }
+
+    enum event-kind {
+        tap,
+        long-press,
+        drag,
+        drag-end,
+    }
+
+    record event {
+        kind: event-kind,
+        x: f32,
+        y: f32,
+    }
+}
+
+world tile {
+    use types.{size, node, event};
+
+    import log: func(msg: string);
+    import now-ms: func() -> u64;
+    import http-get: func(url: string) -> result<string, string>;
+
+    export init: func(config: list<tuple<string, string>>) -> result<_, string>;
+    export render: func(size: size) -> list<node>;
+    export on-event: func(e: event) -> bool;
+    export tick: func(now-ms: u64) -> bool;
+}
