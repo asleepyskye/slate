@@ -23,7 +23,16 @@ fn main() -> Result<(), EspError> {
     let decoder = Decoder::new()?;
 
     let (tx, rx) = sync_channel::<Event>(3);
-    let mut recv = Receiver::new(decoder.input_buffer, tx)?;
+    let (free_tx, free_rx) = sync_channel::<usize>(2);
+    free_tx.send(0).unwrap();
+    free_tx.send(1).unwrap();
+    let mut recv = Receiver::new(
+        decoder.input_buffers,
+        decoder.buf_size,
+        free_rx,
+        free_tx.clone(),
+        tx,
+    )?;
 
     std::thread::spawn(move || -> Result<(), EspError> { recv.run() });
 
@@ -113,6 +122,7 @@ fn main() -> Result<(), EspError> {
                         points,
                     };
                     crate::usb::send(&evt)?;
+                    was_down = true;
                 } else if was_down {
                     crate::usb::send(&TouchInput {
                         count: 0,
@@ -124,19 +134,35 @@ fn main() -> Result<(), EspError> {
                     })?;
                     was_down = false;
                 }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
     });
 
+    let mut frames = 0u32;
+    let mut busy = std::time::Duration::ZERO;
+    let mut window = std::time::Instant::now();
     for evt in rx {
         let start = std::time::Instant::now();
         match evt {
-            FrameReady { len, seq, meta } => {
-                let _ = display.use_fb_raw(|buf, cap| decoder.decode(buf, cap, len))?;
+            FrameReady { buf, len, seq } => {
+                if let Err(e) = display.draw(|out, cap| decoder.decode(buf, len, out, cap)) {
+                    log::warn!("frame {seq}: {e}");
+                }
+                let _ = free_tx.send(buf);
             }
         }
-        let duration = start.elapsed();
-        log::info!("handled event in {duration:?}");
+        frames += 1;
+        busy += start.elapsed();
+        if window.elapsed() >= std::time::Duration::from_secs(1) {
+            log::info!(
+                "{frames} fps, {:?} avg decode+flip",
+                busy / frames.max(1)
+            );
+            frames = 0;
+            busy = std::time::Duration::ZERO;
+            window = std::time::Instant::now();
+        }
     }
     Ok(())
 }

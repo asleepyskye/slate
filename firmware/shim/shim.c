@@ -3,6 +3,7 @@
 esp_lcd_dpi_panel_config_t rs_hx8394_dpi_config(void) {
     esp_lcd_dpi_panel_config_t cfg =
         HX8394_720_1280_PANEL_30HZ_DPI_CONFIG(LCD_COLOR_PIXEL_FORMAT_RGB565);
+    cfg.num_fbs = 2;
     return cfg;
 }
 

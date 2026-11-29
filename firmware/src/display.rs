@@ -12,11 +12,13 @@ pub struct Display {
     io: sys::esp_lcd_panel_io_handle_t,
     bus: sys::esp_lcd_dsi_bus_handle_t,
     _ldo: sys::esp_ldo_channel_handle_t,
+    fbs: [*mut core::ffi::c_void; 2],
+    front: usize,
 }
 
 impl Display {
-    pub const WIDTH: usize = 1280;
-    pub const HEIGHT: usize = 720;
+    pub const WIDTH: usize = 720;
+    pub const HEIGHT: usize = 1280;
     pub fn new() -> Result<Self, EspError> {
         unsafe {
             let mut ldo_mipi_phy: sys::esp_ldo_channel_handle_t = std::ptr::null_mut();
@@ -78,33 +80,48 @@ impl Display {
             ))?;
             esp!(sys::esp_lcd_panel_init(panel_handle))?;
 
+            let mut fbs: [*mut core::ffi::c_void; 2] = [std::ptr::null_mut(); 2];
+            esp!(sys::esp_lcd_dpi_panel_get_frame_buffer(
+                panel_handle,
+                2,
+                &mut fbs[0],
+                &mut fbs[1]
+            ))?;
+
             Ok(Display {
                 panel: panel_handle,
                 io: mipi_dbi_io,
                 bus: mipi_dsi_bus,
                 _ldo: ldo_mipi_phy,
+                fbs,
+                front: 0,
             })
         }
     }
 
-    pub fn use_fb_raw<F, T>(&mut self, f: F) -> Result<T, EspError>
+    pub fn draw<F, T>(&mut self, f: F) -> Result<T, EspError>
     where
         F: FnOnce(*mut u8, usize) -> Result<T, EspError>,
     {
+        let back = 1 - self.front;
+        let fb = self.fbs[back];
+        let size = Display::WIDTH * Display::HEIGHT * 2;
         unsafe {
-            let mut fb: *mut core::ffi::c_void = std::ptr::null_mut();
-            esp!(sys::esp_lcd_dpi_panel_get_frame_buffer(
-                self.panel, 1, &mut fb
-            ))?;
-
-            let size = Display::WIDTH * Display::HEIGHT * 2;
             let output = f(fb as *mut u8, size)?;
             esp!(sys::esp_cache_msync(
-                fb as *mut _,
+                fb,
                 size,
                 rs_cache_flags_RS_CACHE_MSYNC_FLAG_DIR_C2M as i32
             ))?;
-
+            esp!(sys::esp_lcd_panel_draw_bitmap(
+                self.panel,
+                0,
+                0,
+                Display::WIDTH as i32,
+                Display::HEIGHT as i32,
+                fb
+            ))?;
+            self.front = back;
             Ok(output)
         }
     }

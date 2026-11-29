@@ -4,7 +4,7 @@ use crate::display::Display;
 
 pub struct Decoder {
     pub engine: sys::jpeg_decoder_handle_t,
-    pub input_buffer: *mut u8,
+    pub input_buffers: [*mut u8; 2],
     pub buf_size: usize,
     decoder_cfg: sys::jpeg_decode_cfg_t,
 }
@@ -20,15 +20,23 @@ impl Decoder {
             let mut engine: sys::jpeg_decoder_handle_t = std::ptr::null_mut();
             esp!(sys::jpeg_new_decoder_engine(&eng_cfg, &mut engine))?;
 
-            let mut buf_size = 0usize;
-            let input_buffer = sys::jpeg_alloc_decoder_mem(
-                Display::WIDTH * Display::HEIGHT * 3,
-                &sys::jpeg_decode_memory_alloc_cfg_t {
-                    buffer_direction:
-                        sys::jpeg_dec_buffer_alloc_direction_t_JPEG_DEC_ALLOC_INPUT_BUFFER,
-                },
-                &mut buf_size,
-            ) as *mut u8;
+            let mut buf_size = usize::MAX;
+            let mut input_buffers = [std::ptr::null_mut(); 2];
+            for b in &mut input_buffers {
+                let mut size = 0usize;
+                *b = sys::jpeg_alloc_decoder_mem(
+                    Display::WIDTH * Display::HEIGHT * 3,
+                    &sys::jpeg_decode_memory_alloc_cfg_t {
+                        buffer_direction:
+                            sys::jpeg_dec_buffer_alloc_direction_t_JPEG_DEC_ALLOC_INPUT_BUFFER,
+                    },
+                    &mut size,
+                ) as *mut u8;
+                if b.is_null() {
+                    return Err(EspError::from_infallible::<{ sys::ESP_ERR_NO_MEM }>());
+                }
+                buf_size = buf_size.min(size);
+            }
 
             let decoder_cfg = sys::jpeg_decode_cfg_t {
                 output_format: sys::jpeg_dec_output_format_t_JPEG_DECODE_OUT_FORMAT_RGB565,
@@ -39,37 +47,45 @@ impl Decoder {
 
             Ok(Decoder {
                 engine,
-                input_buffer,
+                input_buffers,
                 buf_size,
                 decoder_cfg,
             })
         }
     }
+
     pub fn decode(
         &self,
+        input: usize,
+        size: usize,
         output_buffer: *mut u8,
         buffer_cap: usize,
-        size: usize,
     ) -> Result<u32, EspError> {
-        assert!(self.buf_size > size);
-        assert!(buffer_cap > size);
+        if size == 0 || size > self.buf_size || input >= self.input_buffers.len() {
+            return Err(EspError::from_infallible::<{ sys::ESP_ERR_INVALID_SIZE }>());
+        }
+        let src = self.input_buffers[input];
         unsafe {
             let mut header = sys::jpeg_decode_picture_info_t::default();
-            esp!(sys::jpeg_decoder_get_info(
-                self.input_buffer,
-                size as u32,
-                &mut header
-            ))?;
+            esp!(sys::jpeg_decoder_get_info(src, size as u32, &mut header))?;
 
-            // jpeg should be the same size as the screen
-            assert_eq!(header.height as usize, Display::WIDTH);
-            assert_eq!(header.width as usize, Display::HEIGHT);
+            if header.width as usize != Display::WIDTH || header.height as usize != Display::HEIGHT
+            {
+                log::warn!(
+                    "jpeg is {}x{}, panel is {}x{}",
+                    header.width,
+                    header.height,
+                    Display::WIDTH,
+                    Display::HEIGHT
+                );
+                return Err(EspError::from_infallible::<{ sys::ESP_ERR_INVALID_SIZE }>());
+            }
 
             let mut out_len = 0u32;
             esp!(sys::jpeg_decoder_process(
                 self.engine,
                 &self.decoder_cfg,
-                self.input_buffer,
+                src,
                 size as u32,
                 output_buffer,
                 buffer_cap as u32,

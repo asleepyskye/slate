@@ -3,16 +3,18 @@ use esp_idf_svc::sys::{
     tud_vendor_n_write, tud_vendor_n_write_flush,
 };
 use std::ffi::c_void;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver as ChanRx, RecvTimeoutError, SyncSender};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
-use lib::protocol::{Frame, Header, Metadata, MsgKind, Sendable, TouchInput};
+use lib::protocol::{Header, Metadata, MsgKind, Sendable};
 
-static USB_TX: OnceLock<SyncSender<Box<[u8]>>> = OnceLock::new();
-
-// todo: probably move this to shim?
 const VENDOR_ITF: u8 = 0;
+const READ_CHUNK: usize = 512;
+const WAIT_FOR_BUFFER: Duration = Duration::from_millis(500);
+
+static RX_READY: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 enum ReceiverState {
     Header {
@@ -26,6 +28,7 @@ enum ReceiverState {
         hdr: Header,
         mda: Metadata,
         rxd: usize,
+        target: Option<usize>,
     },
 }
 
@@ -37,17 +40,16 @@ const fn hmd_buffer_size() -> usize {
 }
 
 pub enum Event {
-    FrameReady {
-        len: usize,
-        seq: u32,
-        meta: Metadata,
-    },
+    FrameReady { buf: usize, len: usize, seq: u32 },
 }
 
 pub struct Receiver {
     state: ReceiverState,
-    hmd_buffer: [u8; hmd_buffer_size()], // shared between header and metadata
-    frame: *mut u8,
+    hmd_buffer: [u8; hmd_buffer_size()],
+    buffers: [*mut u8; 2],
+    buffer_cap: usize,
+    free: ChanRx<usize>,
+    free_tx: SyncSender<usize>,
     last_seq: u32,
     tx: SyncSender<Event>,
 }
@@ -55,39 +57,80 @@ pub struct Receiver {
 static TX_LAST_SEQ: AtomicU32 = AtomicU32::new(0);
 pub fn send(evt: &impl Sendable) -> Result<(), EspError> {
     if !unsafe { tud_vendor_n_mounted(VENDOR_ITF) } {
-        log::warn!("vendor not mounted, skipping send");
         return Ok(());
     }
 
-    let last_seq = TX_LAST_SEQ.load(Ordering::Relaxed);
+    let last_seq = TX_LAST_SEQ.fetch_add(1, Ordering::Relaxed);
     let hdr = Header::new(evt, last_seq, None);
-    let tot = hdr.body_len + Header::LEN as u32;
 
-    // todo: there's prob a better way to do this
     let mut buffer: Vec<u8> = Vec::from(hdr.to_bytes());
     buffer.extend_from_slice(evt.to_bytes());
 
-    unsafe {
-        _ = tud_vendor_n_write(VENDOR_ITF, buffer.as_ptr() as *const c_void, tot);
-        tud_vendor_n_write_flush(VENDOR_ITF);
+    let mut off = 0;
+    let mut stalls = 0;
+    while off < buffer.len() {
+        let n = unsafe {
+            tud_vendor_n_write(
+                VENDOR_ITF,
+                buffer[off..].as_ptr() as *const c_void,
+                (buffer.len() - off) as u32,
+            )
+        } as usize;
+        unsafe { tud_vendor_n_write_flush(VENDOR_ITF) };
+        off += n;
+        if n == 0 {
+            stalls += 1;
+            if stalls > 50 {
+                log::warn!("usb tx stalled, dropped {} bytes", buffer.len() - off);
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
     Ok(())
 }
 
 impl Receiver {
-    pub fn new(decoder_buffer: *mut u8, tx: SyncSender<Event>) -> Result<Receiver, EspError> {
+    pub fn new(
+        buffers: [*mut u8; 2],
+        buffer_cap: usize,
+        free: ChanRx<usize>,
+        free_tx: SyncSender<usize>,
+        tx: SyncSender<Event>,
+    ) -> Result<Receiver, EspError> {
         Ok(Receiver {
             state: ReceiverState::Header { rxd: 0 },
             hmd_buffer: [0; hmd_buffer_size()],
-            frame: decoder_buffer,
+            buffers,
+            buffer_cap,
+            free,
+            free_tx,
             last_seq: 0,
             tx,
         })
     }
 
-    // luckily we don't need to handle any errors here!
-    // cause if there are errors, we. really. fucked up.
-    // ...yeah i think i have a problem with state machines
+    fn take_buffer(&self, kind: MsgKind, size: usize) -> Option<usize> {
+        if kind != MsgKind::Frame {
+            if size > 0 {
+                log::warn!("dropping {size} byte {kind:?} payload (unsupported)");
+            }
+            return None;
+        }
+        if size > self.buffer_cap {
+            log::warn!("frame of {size} bytes doesn't fit {}", self.buffer_cap);
+            return None;
+        }
+        match self.free.recv_timeout(WAIT_FOR_BUFFER) {
+            Ok(i) => Some(i),
+            Err(RecvTimeoutError::Timeout) => {
+                log::warn!("no free decode buffer, dropping frame");
+                None
+            }
+            Err(RecvTimeoutError::Disconnected) => None,
+        }
+    }
+
     fn handle_data(&mut self, mut data: &[u8]) {
         loop {
             match &mut self.state {
@@ -96,124 +139,133 @@ impl Receiver {
                     self.hmd_buffer[*rxd..*rxd + i].copy_from_slice(&data[..i]);
                     *rxd += i;
                     data = &data[i..];
-                    if *rxd == Header::LEN {
-                        if let Some(h) = Header::parse(&self.hmd_buffer[0..Header::LEN]) {
-                            self.state = ReceiverState::Metadata { hdr: h, rxd: 0 };
-                            continue;
-                        } else {
-                            // todo: reset and try to resync
-                            *rxd = 0;
-                            return;
-                        }
-                    } else {
+                    if *rxd < Header::LEN {
                         return;
+                    }
+                    match Header::parse(&self.hmd_buffer[..Header::LEN]) {
+                        Some(h) => self.state = ReceiverState::Metadata { hdr: h, rxd: 0 },
+                        None => {
+                            self.hmd_buffer.copy_within(1..Header::LEN, 0);
+                            *rxd = Header::LEN - 1;
+                        }
                     }
                 }
                 ReceiverState::Metadata { hdr, rxd } => {
-                    let p_len = MsgKind::from_u8(hdr.kind).unwrap().metadata_len();
-                    let i = data.len().min(p_len - *rxd);
+                    let hdr = *hdr;
+                    let Some(kind) = MsgKind::from_u8(hdr.kind) else {
+                        self.state = ReceiverState::Header { rxd: 0 };
+                        continue;
+                    };
+                    let m_len = kind.metadata_len();
+                    let i = data.len().min(m_len - *rxd);
                     self.hmd_buffer[*rxd..*rxd + i].copy_from_slice(&data[..i]);
                     *rxd += i;
                     data = &data[i..];
-                    if *rxd == p_len {
-                        // todo: parse
-                        self.state = ReceiverState::Payload {
-                            hdr: *hdr,
-                            mda: Metadata::Frame(Frame { flags: 0 }),
-                            rxd: 0,
-                        };
-                        continue;
-                    } else {
+                    if *rxd < m_len {
                         return;
                     }
+                    let Some(mda) = Metadata::parse(kind, &self.hmd_buffer[..m_len]) else {
+                        log::warn!("bad {kind:?} metadata");
+                        self.state = ReceiverState::Header { rxd: 0 };
+                        continue;
+                    };
+                    let size = hdr.body_len as usize - m_len;
+                    let target = self.take_buffer(kind, size);
+                    self.state = ReceiverState::Payload {
+                        hdr,
+                        mda,
+                        rxd: 0,
+                        target,
+                    };
                 }
-                ReceiverState::Payload { hdr, mda, rxd } => {
-                    let m_len = MsgKind::from_u8(hdr.kind).unwrap().metadata_len();
-                    let payload_size = hdr.body_len as usize - m_len;
+                ReceiverState::Payload {
+                    hdr,
+                    mda,
+                    rxd,
+                    target,
+                } => {
+                    let kind = MsgKind::from_u8(hdr.kind).unwrap();
+                    let payload_size = hdr.body_len as usize - kind.metadata_len();
                     let i = data.len().min(payload_size - *rxd);
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(data.as_ptr(), self.frame.add(*rxd), i);
+                    if let Some(t) = *target {
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                data.as_ptr(),
+                                self.buffers[t].add(*rxd),
+                                i,
+                            );
+                        }
                     }
                     *rxd += i;
                     data = &data[i..];
-                    if *rxd == payload_size {
-                        let seq = hdr.seq;
-                        if seq != self.last_seq.wrapping_add(1) {
-                            log::warn!("jumped seq: {} to {}", self.last_seq, seq);
-                        }
-                        self.last_seq = seq;
-                        if self
-                            .tx
-                            .try_send(Event::FrameReady {
-                                len: payload_size,
-                                seq: seq,
-                                meta: *mda,
-                            })
-                            .is_err()
-                        {
-                            log::warn!("event channel full!");
-                        }
-                        self.state = ReceiverState::Header { rxd: 0 };
-                    } else {
+                    if *rxd < payload_size {
                         return;
                     }
+                    let seq = hdr.seq;
+                    if seq != self.last_seq.wrapping_add(1) {
+                        log::warn!("jumped seq: {} to {}", self.last_seq, seq);
+                    }
+                    self.last_seq = seq;
+                    if let (Some(buf), Metadata::Frame(_)) = (*target, *mda) {
+                        let evt = Event::FrameReady {
+                            buf,
+                            len: payload_size,
+                            seq,
+                        };
+                        if self.tx.try_send(evt).is_err() {
+                            log::warn!("event channel full!");
+                            let _ = self.free_tx.try_send(buf);
+                        }
+                    }
+                    self.state = ReceiverState::Header { rxd: 0 };
                 }
             }
         }
     }
 
     pub fn run(&mut self) -> Result<(), EspError> {
-        let (utx, urx) = sync_channel::<Box<[u8]>>(8);
-        let _ = USB_TX.set(utx);
         unsafe {
             let tusb_cfg = rs_tusb_conf();
             esp!(tinyusb_driver_install(&tusb_cfg))?;
         }
 
-        // yeah this... is a mess
-        for chunk in urx {
-            self.handle_data(&*chunk);
+        let mut scratch = [0u8; READ_CHUNK];
+        let (lock, cvar) = &RX_READY;
+        loop {
+            {
+                let ready = lock.lock().unwrap();
+                let (mut ready, _) = cvar
+                    .wait_timeout_while(ready, Duration::from_millis(20), |r| !*r)
+                    .unwrap();
+                *ready = false;
+            }
+            loop {
+                let n = unsafe {
+                    tud_vendor_n_read(
+                        VENDOR_ITF,
+                        scratch.as_mut_ptr() as *mut c_void,
+                        scratch.len() as u32,
+                    )
+                } as usize;
+                if n == 0 {
+                    break;
+                }
+                self.handle_data(&scratch[..n]);
+            }
         }
-        Ok(())
     }
 }
 
 unsafe impl Send for Receiver {}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn tud_vendor_rx_cb(itf: u8, buffer: *const u8, bufsize: u16) {
+pub extern "C" fn tud_vendor_rx_cb(itf: u8, _buffer: *const u8, _bufsize: u16) {
     if itf != VENDOR_ITF {
         return;
     }
-
-    if !buffer.is_null() && bufsize > 0 {
-        log::warn!("no usb buffer!");
-        return;
-    }
-
-    unsafe {
-        let mut scratch = [0u8; 512];
-        loop {
-            let n = tud_vendor_n_read(
-                itf,
-                scratch.as_mut_ptr() as *mut c_void,
-                scratch.len() as u32,
-            );
-            if n == 0 {
-                break;
-            }
-
-            if let Some(tx) = USB_TX.get() {
-                if tx
-                    .try_send(scratch[..n as usize].to_vec().into_boxed_slice())
-                    .is_err()
-                {
-                    // this. shouldn't happen
-                    // if it does, we have a problem
-                    // todo: figure out how to handle that problem
-                    log::warn!("usb data tx err!");
-                }
-            }
-        }
+    let (lock, cvar) = &RX_READY;
+    if let Ok(mut ready) = lock.lock() {
+        *ready = true;
+        cvar.notify_one();
     }
 }
