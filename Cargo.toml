@@ -6,6 +6,7 @@ members = [
     "widgets/media",
     "widgets/sysstats",
     "widgets/audio",
+    "widgets/discord",
 ]
 exclude = ["plugins"]
 
