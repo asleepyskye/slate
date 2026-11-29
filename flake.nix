@@ -121,6 +121,7 @@
               buildInputs = with pkgs; [
                 wayland
                 libxkbcommon
+                aws-lc
               ];
               postInstall = ''
                 wrapProgram $out/bin/slate \

@@ -26,8 +26,11 @@ running log so work can be picked back up. newest at the bottom of each section.
 - [x] phase 2 host transport: usb link with reconnect + latest-frame slot, touch reader, `lib::stream::Parser`, rotate + baseline jpeg encode
 - [x] phase 3 gpui spike: headless wgpu works on sylveon (radv), ~2.8ms render + ~6.5ms encode per frame in release
 - [x] phase 4 deck: toml config with validation + hot reload, grid layout, pages, gestures (tap / long-press / drag / swipe), tiles: clock, command, page, media, stat, stats, mic, volume, mixer
-- [ ] phase 6 wasm plugins
-- [ ] phase 7 packaging (flake package, home-manager module, udev rule)
+- [x] phase 6 wasm plugins (wasmtime component model, counter + weather examples)
+- [x] phase 7 packaging: home-manager + nixos modules evaluated; `nix build .#default` was mid-rebuild at the end of the session (last failure: aws-lc-sys wanted a system aws-lc, now in buildInputs)
+- [x] **flashed to the real board** (esp32-p4 rev 1.3, 32 MB flash): boots, panel + splash up, tinyusb installed, gt911 touch initialises
+- [ ] host ↔ device over usb: the p4's usb port wasn't connected to the host during the session, only the ch343 uart
+- [ ] check touch orientation against rotation 270
 
 ## next up
 
@@ -60,3 +63,5 @@ phase 6 wasm plugins, then phase 7 packaging.
 - 2026-11-29: host nixpkgs bumped because binaries built against glibc 2.42 can't load sylveon's mesa vulkan drivers (need 2.44). firmware keeps the september nixpkgs via `nixpkgs-esp`
 - 2026-11-29: gpui headless = `HeadlessAppContext` (test-support feature) + `WgpuHeadlessRenderer`, driven by `advance_clock` + `run_until_parked` each frame, then `window.draw(cx).clear(cx)` + `render_to_image()`. forgetting `.clear(cx)` leaks the element arena every frame
 - 2026-11-29: esp-idf-sys doesn't rebuild when `firmware/shim/*` changes: run `cargo clean -p esp-idf-sys` after editing the shim
+- 2026-11-29: hardware: the touch thread had never worked on esp-idf 5.5.2 (no i2c clock source, gpio 7/8 already owned by the panel component's i2c bus, wrong gt911 panel-io config); fixed and confirmed on the board. rotation 90 put the splash upside down, so the default is now 270
+- 2026-11-29: serial log without a monitor: reset via rts and read the port with pyserial (see the session scratchpad's serial_log.py; easy to recreate)
