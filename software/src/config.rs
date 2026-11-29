@@ -241,11 +241,13 @@ pub fn default_path() -> PathBuf {
 
 pub struct Watched {
     pub path: Option<PathBuf>,
-    stamp: Option<SystemTime>,
+    stamp: Option<(SystemTime, PathBuf)>,
 }
 
-fn mtime(p: &Path) -> Option<SystemTime> {
-    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+fn mtime(p: &Path) -> Option<(SystemTime, PathBuf)> {
+    let modified = std::fs::metadata(p).and_then(|m| m.modified()).ok()?;
+    let target = std::fs::canonicalize(p).ok()?;
+    Some((modified, target))
 }
 
 impl Watched {
@@ -357,6 +359,28 @@ mod tests {
             .unwrap();
         let cfg = w.poll().expect("change seen").unwrap();
         assert_eq!(cfg.fps, 20);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hot_reload_follows_symlink_swaps() {
+        let dir = std::env::temp_dir().join(format!("slate-cfg-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("old.toml");
+        let new = dir.join("new.toml");
+        std::fs::write(&old, DEFAULT).unwrap();
+        std::fs::write(&new, DEFAULT.replace("fps = 30", "fps = 12")).unwrap();
+        let epoch = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        for f in [&old, &new] {
+            std::fs::File::options().write(true).open(f).unwrap().set_modified(epoch).unwrap();
+        }
+        let link = dir.join("config.toml");
+        std::os::unix::fs::symlink(&old, &link).unwrap();
+        let (mut w, _) = Watched::load(Some(link.clone())).unwrap();
+        assert!(w.poll().is_none());
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&new, &link).unwrap();
+        assert_eq!(w.poll().expect("swap seen").unwrap().fps, 12);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

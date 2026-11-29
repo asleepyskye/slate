@@ -9,11 +9,26 @@ gpui (headless wgpu) -> rgba readback -> rotate   usb bulk rx -> hw jpeg decode 
 touch -> pointer events <- usb bulk in      <==== gt911 touch -> TouchInput msg
 ```
 
-## where it's at
+## where it's at (2026-11-29, end of session)
 
-- firmware: display, hw jpeg decode, tinyusb vendor class, gt911 touch all wired up, but buggy (see phase 0/1)
-- lib/protocol: mostly there, a few real bugs
-- software: still the iced counter demo, `application.rs` doesn't compile, `usb.rs` isn't hooked up
+| phase | status |
+|---|---|
+| 0 builds + protocol | done, tested |
+| 1 firmware fixes | done, **compile-checked only** (no hardware in the loop) |
+| 2 host transport | done; usb link untested against a real device |
+| 3 gpui spike | done: headless wgpu works, ~2.8ms render + ~6.5ms encode per frame |
+| 4 tiles + config | done |
+| 5 widgets (media, sysstats, audio) | done; cider untested against a live cider |
+| 6 wasm plugins | done |
+| 7 packaging | done: nix package, home-manager + nixos modules, flash script |
+
+changes from the original plan, with the reasons in `DESIGN.md`:
+
+- esp-idf is pinned to **5.5.2**, not 6.1 (esp-dev's python env can't do 6.1)
+- host and firmware use separate toolchains and dev shells
+- plugin nodes support `column/row/text/bar/spacer` with theme colours; no raw-pixel canvas yet
+- tile gestures are routed by the deck's own grid geometry, not gpui hit-testing
+- `DirectFrame` (partial updates) is still unimplemented on the firmware; the host only sends full frames
 
 ## ui library
 

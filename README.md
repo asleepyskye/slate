@@ -1,1 +1,81 @@
 # esp-slate
+
+a touchscreen streamdeck-ish thing. the host renders the whole ui on the gpu, jpegs it and sends it over usb to an esp32-p4 with a 720x1280 panel. the p4 hardware-decodes it straight into the framebuffer and sends touches back.
+
+```
+host (gpui, headless) ──jpeg over usb bulk──▶ esp32-p4 ──▶ mipi-dsi panel
+        ▲                                         │
+        └──────────── touch over usb bulk ◀── gt911
+```
+
+## layout
+
+| dir | what |
+|---|---|
+| `software/` | the host app (`slate`): gpui deck, tiles, gestures, usb link, wasm plugin host |
+| `widgets/media` | mpris + cider rpc data layer |
+| `widgets/sysstats` | cpu / mem / gpu / temps / net / disk sampler |
+| `widgets/audio` | pipewire mixer (`pw-dump` + `wpctl`) |
+| `lib/` | usb protocol shared by host and firmware |
+| `firmware/` | esp32-p4 firmware (esp-idf 5.5.2 via esp-idf-sys) |
+| `plugin-api/wit/` | the wasm plugin interface |
+| `plugins/` | example plugins (separate cargo workspace, wasm only) |
+| `nix/` | home-manager + nixos modules |
+
+`PLAN.md` is the plan, `PROGRESS.md` is where things stand, `DESIGN.md` is why things are the way they are.
+
+## dev shells
+
+two shells, on purpose: the host needs a newer rust (zed's gpui) and the firmware needs an older one (newer nightlies break std for the esp target).
+
+```sh
+nix develop --impure            # host: root workspace + plugins
+nix develop --impure .#firmware # firmware: run inside firmware/
+```
+
+## running the host
+
+```sh
+cargo run --release -p software           # waits for the device, reconnects on its own
+cargo run -p software -- --no-usb --png out.png --frames 60 [--page 1] [--tap 1142,592]
+```
+
+the second form renders to a png instead of the device. `--tap x,y` (repeatable) injects taps, which is handy for checking layouts and gestures without hardware.
+
+config lives at `~/.config/slate/config.toml` (or `--config FILE`) and hot-reloads. with no file, `software/default-config.toml` is used, which is also the reference for the format: grid size, theme, rotation, cider settings, and pages of tiles (`clock`, `command`, `page`, `media`, `stat`, `stats`, `mic`, `volume`, `mixer`, `plugin`).
+
+gestures: tap, long-press, drag, and horizontal swipes to change pages. on the media tile, long-press switches player and swiping changes track.
+
+cider extras (likes, library, up next) need cider's rpc token: settings → connectivity → manage external application access, then `[cider] token_file = "/path/to/token"`.
+
+## firmware
+
+```sh
+nix develop --impure .#firmware
+cd firmware
+./flash.sh --monitor          # release build, flash, then serial monitor
+DRY_RUN=1 ./flash.sh          # build the images without touching the device
+```
+
+`flash.sh` uses esptool instead of `espflash flash`, because espflash 4.6 panics on this elf ("appdesc segment not found"). after editing `firmware/shim/*`, run `cargo clean -p esp-idf-sys`, since its build script doesn't notice shim changes.
+
+## plugins
+
+see `plugins/README.md`. short version: build with `cargo build --release --target wasm32-wasip2` in `plugins/`, then add a `kind = "plugin"` tile pointing at the `.wasm`. http only works with `allow = ["http"]`.
+
+## nix
+
+```nix
+# flake inputs: slate.url = "path:/path/to/esp-slate";
+
+# nixos: lets your user open the device without root
+imports = [ slate.nixosModules.default ];
+hardware.slate.enable = true;
+
+# home-manager: runs slate as a user service
+imports = [ slate.homeManagerModules.default ];
+services.slate.enable = true;
+services.slate.settings = { /* same shape as config.toml */ };
+```
+
+`nix build .#default` builds the host app, wrapped with vulkan and the pipewire tools on its path.

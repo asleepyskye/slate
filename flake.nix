@@ -28,6 +28,10 @@
     inp:
     inp.parts.lib.mkFlake { inputs = inp; } {
       systems = import inp.systems;
+      flake = {
+        homeManagerModules.default = import ./nix/home-manager.nix inp.self;
+        nixosModules.default = import ./nix/nixos.nix;
+      };
       imports = [
         inp.nci.flakeModule
         inp.treefmt.flakeModule
@@ -76,7 +80,44 @@
               path = inp.self;
               export = true;
             };
+            crates.software = {
+              renameTo = "slate";
+              runtimeLibs = with pkgs; [
+                vulkan-loader
+                wayland
+                libxkbcommon
+              ];
+              drvConfig.mkDerivation = {
+                nativeBuildInputs = [
+                  pkgs.pkg-config
+                  pkgs.makeWrapper
+                ];
+                buildInputs = with pkgs; [
+                  wayland
+                  libxkbcommon
+                ];
+                postInstall = ''
+                  wrapProgram $out/bin/slate \
+                    --suffix PATH : ${
+                      pkgs.lib.makeBinPath [
+                        pkgs.pipewire
+                        pkgs.wireplumber
+                      ]
+                    }
+                '';
+                meta.mainProgram = "slate";
+              };
+              depsDrvConfig.mkDerivation = {
+                nativeBuildInputs = [ pkgs.pkg-config ];
+                buildInputs = with pkgs; [
+                  wayland
+                  libxkbcommon
+                ];
+              };
+            };
           };
+
+          packages.default = config.nci.outputs.software.packages.release;
           treefmt = {
             projectRootFile = "flake.nix";
             programs.nixfmt.enable = true;
