@@ -22,25 +22,31 @@ hide = []
 
 [[pages]]
 name = "home"
-tiles = [
-  { kind = "media", at = [0, 0], size = [2, 1] },
-  { kind = "clock", at = [2, 0] },
-  { kind = "stat", metric = "cpu", at = [3, 0] },
-  { kind = "volume", at = [0, 1] },
-  { kind = "mic", at = [1, 1] },
-  { kind = "command", label = "terminal", command = "ghostty", at = [2, 1] },
-  { kind = "page", label = "system", page = 1, at = [3, 1] },
+layout = "hero"
+hero = { kind = "media" }
+glances = [
+  { kind = "clock" },
+  { kind = "stat", metric = "cpu" },
+  { kind = "stat", metric = "gpu" },
+  { kind = "volume" },
+]
+dock = [
+  { kind = "command", label = "terminal", command = "ghostty", icon = "terminal" },
+  { kind = "command", label = "files", command = "xdg-open ~", icon = "folder" },
+  { kind = "mic" },
+  { kind = "page", label = "system", page = 1 },
 ]
 
 [[pages]]
 name = "system"
-tiles = [
-  { kind = "mixer", at = [0, 0] },
-  { kind = "stats", at = [1, 0] },
-  { kind = "stat", metric = "gpu", at = [2, 0] },
-  { kind = "stat", metric = "mem", at = [3, 0] },
-  { kind = "stat", metric = "net", at = [0, 1] },
-  { kind = "stat", metric = "temp", at = [1, 1] },
-  { kind = "command", label = "files", command = "xdg-open ~", at = [2, 1] },
-  { kind = "page", label = "home", page = 0, at = [3, 1] },
+layout = "hero"
+hero = { kind = "stats" }
+glances = [
+  { kind = "stat", metric = "mem" },
+  { kind = "stat", metric = "net" },
+  { kind = "stat", metric = "temp" },
+  { kind = "mixer" },
+]
+dock = [
+  { kind = "page", label = "home", page = 0 },
 ]

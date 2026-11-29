@@ -21,6 +21,11 @@ fn icon(name: &str) -> Option<String> {
         "volume-off" => (STROKE, "M4 9.5h3l5-4v13l-5-4H4zM16 9.5l5 5M21 9.5l-5 5"),
         "shuffle" => (STROKE, "M3 7h3.5c4 0 6.5 10 10.5 10H21M18 14l3 3-3 3M3 17h3.5c1.6 0 2.9-1.6 4-3.6M13.5 9.6C14.6 8.2 15.6 7 17 7h4M18 4l3 3-3 3"),
         "repeat" => (STROKE, "M17 3l3 3-3 3M4 12v-1a5 5 0 0 1 5-5h11M7 21l-3-3 3-3M20 12v1a5 5 0 0 1-5 5H4"),
+        "terminal" => (STROKE, "M4 5h16v14H4zM7.5 9.5l3 2.5-3 2.5M13 15h4"),
+        "folder" => (STROKE, "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"),
+        "grid" => (STROKE, "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"),
+        "globe" => (STROKE, "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"),
+        "power" => (STROKE, "M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"),
         "lyrics" => (STROKE, "M4 6h16M4 10.5h11M4 15h16M4 19.5h8"),
         "repeat-one" => (STROKE, "M17 3l3 3-3 3M4 12v-1a5 5 0 0 1 5-5h11M7 21l-3-3 3-3M20 12v1a5 5 0 0 1-5 5H4M12 10v4"),
         _ => return None,
@@ -57,7 +62,7 @@ mod tests {
     fn every_icon_is_valid_svg() {
         for name in [
             "play", "pause", "next", "prev", "back", "forward", "heart", "heart-filled", "mic",
-            "mic-off", "volume", "volume-off", "shuffle", "repeat", "repeat-one", "lyrics",
+            "mic-off", "volume", "volume-off", "shuffle", "repeat", "repeat-one", "lyrics", "terminal", "folder", "grid", "globe", "power",
         ] {
             let bytes = Assets.load(&path(name)).unwrap().expect(name);
             let svg = std::str::from_utf8(&bytes).unwrap();

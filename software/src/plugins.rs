@@ -221,7 +221,7 @@ impl Plugins {
         self.instances.clear();
         self.dir = cfg.plugins_dir.clone();
         for (pi, page) in cfg.pages.iter().enumerate() {
-            for (ti, t) in page.tiles.iter().enumerate() {
+            for (ti, t) in page.items().iter().enumerate() {
                 let TileKind::Plugin {
                     path,
                     config,

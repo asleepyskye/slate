@@ -71,3 +71,6 @@ phase 6 wasm plugins, then phase 7 packaging.
 - 2026-11-29: banding fixed (565 dither on the host + rgb888 firmware, auto-detected over usb; human flashed 888 and confirmed the blur looks fine)
 - 2026-11-29: lyrics via cider's amapi proxy (token kept out of the repo), two-column lyrics layout with animated lines
 - 2026-11-29: transitions (page slide, open/close reveal), dynamic frame rate, visibility-aware redraws: idle 4.8% -> 2.0% cpu
+- 2026-11-29: firmware: refresh-done synced flips, stale-frame dropping, 60 Hz rgb888 timing (1000 Mbit/s lanes, 60 MHz pixel clock). flashed, boots clean; panel output not yet confirmed by the human
+- 2026-11-29: lyrics: position jitter smoothing (suspected freeze cause, unconfirmed since cider was paused), constant-size lines, anchored current line
+- 2026-11-29: home layout implemented (hero + glances + dock over the art backdrop), default config switched to it; grid layout still supported

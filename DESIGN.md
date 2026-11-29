@@ -413,7 +413,12 @@ the presentation angle is how llms are hurting open source. these are the things
 - the claimed fix for "lyrics freeze every ~10 seconds" (ignoring position reports that differ by <1.5s from the prediction) is a hypothesis. cider was paused during the session, and starting playback would have been acting on the human's player, so the cause was never observed. a confident commit message would hide that
 - the lyrics rewrapping bug came from the model's own earlier design (animating font size). the first "fix" then introduced a new bug (two-line lyrics cut in half by flex shrinking) that only showed up because the model rendered and looked at the result
 
-### 6.16 the other side, for honesty
+### 6.16 designing by screenshot
+
+- the home layout was built and checked entirely through rendered pngs: claude looked at its own output, decided it looked right, and moved on. the human hasn't seen it yet
+- taps in previews were restricted to things that don't touch the human's real music player (open views, switch pages). testing the play/skip buttons would have meant playing and skipping in the human's actual cider session. that's a real limit on how much an agent can verify safely on someone's own machine
+
+### 6.17 the other side, for honesty
 
 things in this session that open source arguably benefits from:
 

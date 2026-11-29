@@ -166,8 +166,57 @@ impl Cider {
 pub struct Page {
     pub name: String,
     #[serde(default)]
+    pub layout: Layout,
+    #[serde(default)]
     pub tiles: Vec<TileConfig>,
+    #[serde(default)]
+    pub hero: Option<ItemConfig>,
+    #[serde(default)]
+    pub glances: Vec<ItemConfig>,
+    #[serde(default)]
+    pub dock: Vec<ItemConfig>,
 }
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Layout {
+    #[default]
+    Grid,
+    Hero,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ItemConfig {
+    #[serde(default)]
+    pub accent: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(flatten)]
+    pub kind: TileKind,
+}
+
+impl Page {
+    pub fn items(&self) -> Vec<TileConfig> {
+        match self.layout {
+            Layout::Grid => self.tiles.clone(),
+            Layout::Hero => self
+                .hero
+                .iter()
+                .chain(&self.glances)
+                .chain(&self.dock)
+                .map(|i| TileConfig {
+                    at: [0, 0],
+                    size: [1, 1],
+                    accent: i.accent.clone(),
+                    kind: i.kind.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+pub const MAX_GLANCES: usize = 5;
+pub const MAX_DOCK: usize = 6;
 
 fn one() -> [u32; 2] {
     [1, 1]
@@ -253,6 +302,28 @@ impl Config {
             anyhow::ensure!(parse_hex(c).is_some(), "theme.{name} must look like #rrggbb, got {c:?}");
         }
         for (pi, page) in self.pages.iter().enumerate() {
+            if page.layout == Layout::Hero {
+                anyhow::ensure!(page.hero.is_some(), "page {:?}: hero layout needs a hero", page.name);
+                anyhow::ensure!(
+                    page.tiles.is_empty(),
+                    "page {:?}: hero layout uses hero/glances/dock, not tiles",
+                    page.name
+                );
+                anyhow::ensure!(
+                    page.glances.len() <= MAX_GLANCES && page.dock.len() <= MAX_DOCK,
+                    "page {:?}: at most {MAX_GLANCES} glances and {MAX_DOCK} dock items",
+                    page.name
+                );
+                for item in page.hero.iter().chain(&page.glances).chain(&page.dock) {
+                    if let Some(a) = &item.accent {
+                        anyhow::ensure!(parse_hex(a).is_some(), "page {:?}: bad accent {a:?}", page.name);
+                    }
+                    if let TileKind::Page { page: target, .. } = item.kind {
+                        anyhow::ensure!(target < self.pages.len(), "page {pi}: page item points at page {target}");
+                    }
+                }
+                continue;
+            }
             let mut used = vec![false; (self.grid.cols * self.grid.rows) as usize];
             for t in &page.tiles {
                 let [x, y] = t.at;
@@ -416,6 +487,32 @@ mod tests {
         );
         assert_eq!(resolve_font("Comic Sans", "sans-serif"), "Comic Sans");
         assert!(!resolve_font("system", "sans-serif").is_empty());
+    }
+
+    #[test]
+    fn hero_pages() {
+        let ok = r#"
+            [[pages]]
+            name = "home"
+            layout = "hero"
+            hero = { kind = "media" }
+            glances = [{ kind = "clock" }, { kind = "stat", metric = "cpu" }]
+            dock = [{ kind = "command", label = "term", command = "ghostty", icon = "terminal" }, { kind = "mic" }]
+        "#;
+        let c = Config::parse(ok).unwrap();
+        assert_eq!(c.pages[0].layout, Layout::Hero);
+        assert_eq!(c.pages[0].dock[0].icon.as_deref(), Some("terminal"));
+        let no_hero = r#"
+            [[pages]]
+            name = "home"
+            layout = "hero"
+        "#;
+        assert!(Config::parse(no_hero).is_err());
+        let too_many = format!(
+            "[[pages]]\nname = \"h\"\nlayout = \"hero\"\nhero = {{ kind = \"clock\" }}\nglances = [{}]",
+            vec!["{ kind = \"clock\" }"; 6].join(", ")
+        );
+        assert!(Config::parse(&too_many).is_err());
     }
 
     #[test]

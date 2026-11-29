@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::assets;
-use crate::config::{Config, MediaAccent, Metric, TileConfig, TileKind, hex};
+use crate::config::{Config, Layout, MediaAccent, Metric, Page, TileConfig, TileKind, hex};
 use crate::plugins::Plugins;
 use crate::services::{RunHandle, Services, run_label};
 use crate::touch::{Dir, Gesture, P};
@@ -153,10 +153,84 @@ struct Art {
     stale: Vec<Arc<RenderImage>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Style {
+    Tile,
+    Hero,
+    Glance,
+    Dock,
+}
+
 struct Placed {
     cfg: TileConfig,
     rect: Rect,
     run: RunHandle,
+    style: Style,
+    icon: Option<String>,
+}
+
+const SCENE_MARGIN: f32 = 32.0;
+const DOCK_H: f32 = 76.0;
+const DOCK_Y: f32 = H - SCENE_MARGIN - DOCK_H;
+const HERO_RECT: Rect = Rect::new(SCENE_MARGIN, SCENE_MARGIN, 744.0, DOCK_Y - SCENE_MARGIN - 28.0);
+const GLANCE_X: f32 = HERO_RECT.x + HERO_RECT.w + 44.0;
+const GLANCE_W: f32 = W - SCENE_MARGIN - GLANCE_X;
+
+fn dock_width(item: &crate::config::ItemConfig) -> f32 {
+    let label = match &item.kind {
+        TileKind::Command { label, .. } | TileKind::Page { label, .. } => label.chars().count(),
+        TileKind::Mic => 5,
+        _ => 6,
+    };
+    26.0 + 30.0 + 12.0 + label as f32 * 12.5 + 30.0
+}
+
+fn hero_layout(page: &Page) -> Vec<(Rect, Style, Option<String>)> {
+    let mut out = Vec::new();
+    if let Some(h) = &page.hero {
+        out.push((HERO_RECT, Style::Hero, h.icon.clone()));
+    }
+    let n = page.glances.len().max(1) as f32;
+    let row_h = (HERO_RECT.h / n).min(150.0);
+    for (i, g) in page.glances.iter().enumerate() {
+        out.push((
+            Rect::new(GLANCE_X, HERO_RECT.y + i as f32 * row_h, GLANCE_W, row_h),
+            Style::Glance,
+            g.icon.clone(),
+        ));
+    }
+    let mut x = SCENE_MARGIN;
+    for d in &page.dock {
+        let w = dock_width(d);
+        out.push((Rect::new(x, DOCK_Y, w, DOCK_H), Style::Dock, d.icon.clone()));
+        x += w + 16.0;
+    }
+    out
+}
+
+struct HeroMedia {
+    art: Rect,
+    text_x: f32,
+    progress: Rect,
+    prev: Rect,
+    play: Rect,
+    next: Rect,
+}
+
+fn hero_media_layout(r: Rect) -> HeroMedia {
+    let pad = 36.0;
+    let side = 280.0;
+    let art = Rect::new(r.x + pad, r.y + pad, side, side);
+    let cy = r.y + r.h - 72.0;
+    let cx = r.x + r.w / 2.0;
+    HeroMedia {
+        art,
+        text_x: art.x + side + 32.0,
+        progress: Rect::new(r.x + pad, r.y + r.h - 158.0, r.w - 2.0 * pad, 6.0),
+        prev: Rect::new(cx - 44.0 - 150.0, cy - 40.0, 80.0, 80.0),
+        play: Rect::new(cx - 44.0, cy - 44.0, 88.0, 88.0),
+        next: Rect::new(cx + 44.0 + 70.0, cy - 40.0, 80.0, 80.0),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -485,15 +559,30 @@ impl Deck {
         self.pages = cfg
             .pages
             .iter()
-            .map(|p| {
-                p.tiles
+            .map(|p| match p.layout {
+                Layout::Grid => p
+                    .tiles
                     .iter()
                     .map(|t| Placed {
                         rect: tile_rect(&cfg, t),
                         cfg: t.clone(),
                         run: Arc::new(Mutex::new(None)),
+                        style: Style::Tile,
+                        icon: None,
                     })
-                    .collect()
+                    .collect(),
+                Layout::Hero => p
+                    .items()
+                    .into_iter()
+                    .zip(hero_layout(p))
+                    .map(|(cfg, (rect, style, icon))| Placed {
+                        cfg,
+                        rect,
+                        run: Arc::new(Mutex::new(None)),
+                        style,
+                        icon,
+                    })
+                    .collect(),
             })
             .collect();
         self.plugins.configure(&cfg);
@@ -746,7 +835,9 @@ impl Deck {
             Gesture::Down(p) => self.pressed = self.hit(p),
             Gesture::Tap(p) => {
                 self.pressed = None;
-                if let Some(i) = self.hit(p) {
+                if let Some(i) = self.hit(p)
+                    && !self.hero_media_tap(i, p)
+                {
                     self.activate(i);
                 }
             }
@@ -812,6 +903,9 @@ impl Deck {
                 }
                 return;
             }
+            TileKind::Media if self.services.now_playing.active.is_none() && t.style == Style::Hero => {
+                Full::Clock
+            }
             TileKind::Media => Full::Media,
             TileKind::Mixer | TileKind::Volume => Full::Mixer,
             TileKind::Stat { .. } | TileKind::Stats => Full::System,
@@ -825,6 +919,31 @@ impl Deck {
         });
         self.full = Some((i, view));
         self.update_needs();
+    }
+
+    fn hero_media_tap(&mut self, i: usize, p: P) -> bool {
+        let t = &self.pages[self.page][i];
+        if t.style != Style::Hero || !matches!(t.cfg.kind, TileKind::Media) {
+            return false;
+        }
+        let Some(np) = self.services.now_playing.active.clone() else {
+            return false;
+        };
+        let l = hero_media_layout(t.rect);
+        let cmd = if l.play.grow(8.0).contains(p) {
+            media::Command::PlayPause
+        } else if l.prev.grow(8.0).contains(p) {
+            media::Command::Previous
+        } else if l.next.grow(8.0).contains(p) {
+            media::Command::Next
+        } else if l.progress.grow(24.0).contains(p) {
+            let frac = ((p.x - l.progress.x) / l.progress.w).clamp(0.0, 1.0);
+            media::Command::SeekTo(np.track.length.unwrap_or_default().mul_f32(frac))
+        } else {
+            return false;
+        };
+        self.services.media(cmd);
+        true
     }
 
     fn full_gesture(&mut self, i: usize, view: Full, g: Gesture) {
@@ -1388,6 +1507,392 @@ impl Deck {
                 .unwrap_or_else(|| inner(self.label("plugin").into_any_element())),
         }
         .into_any_element()
+    }
+
+    fn hero_body(&self, page: usize, idx: usize, t: &Placed, r: Rect) -> AnyElement {
+        let c = self.colors;
+        let accent = self.tile_accent(t);
+        let clock = || {
+            let n = chrono::Local::now();
+            div()
+                .size_full()
+                .p(px(44.0))
+                .flex()
+                .flex_col()
+                .justify_end()
+                .gap(px(8.0))
+                .child(self.number(n.format("%H:%M").to_string(), "", 176.0, c.text))
+                .child(
+                    div()
+                        .text_size(px(32.0))
+                        .text_color(alpha(c.text, 0.6))
+                        .child(n.format("%A %-d %B").to_string().to_lowercase()),
+                )
+                .into_any_element()
+        };
+        match &t.cfg.kind {
+            TileKind::Media => match &self.services.now_playing.active {
+                Some(np) => self.hero_media(np, r),
+                None => clock(),
+            },
+            TileKind::Clock { .. } => clock(),
+            TileKind::Stats | TileKind::Stat { .. } => {
+                let rows: Vec<AnyElement> = [Metric::Cpu, Metric::Mem, Metric::Gpu]
+                    .into_iter()
+                    .filter_map(|m| self.stat_values(m, None))
+                    .map(|(name, value, unit, _, series, max)| {
+                        div()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap(px(24.0))
+                            .child(
+                                div()
+                                    .w(px(200.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(self.label(name))
+                                    .child(self.number(value, &unit, 56.0, c.text)),
+                            )
+                            .child(div().flex_1().h(px(90.0)).child(chart(series, max, accent)))
+                            .into_any_element()
+                    })
+                    .collect();
+                div()
+                    .size_full()
+                    .p(px(36.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .children(rows)
+                    .into_any_element()
+            }
+            TileKind::Mixer | TileKind::Volume => {
+                let entries = self.mixer_entries();
+                div()
+                    .size_full()
+                    .p(px(36.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(22.0))
+                    .child(self.label("mixer"))
+                    .children(entries.into_iter().map(|(_, name, v, muted)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(20.0))
+                            .child(
+                                div()
+                                    .w(px(180.0))
+                                    .text_size(px(24.0))
+                                    .text_color(rgb(c.text))
+                                    .truncate()
+                                    .child(name),
+                            )
+                            .child(div().flex_1().child(bar(
+                                v.unwrap_or(0.0),
+                                if muted { c.warn } else { accent },
+                                alpha_u32(c.text, 0.15),
+                                10.0,
+                            )))
+                    }))
+                    .into_any_element()
+            }
+            TileKind::Plugin { .. } => self
+                .plugins
+                .render(page, idx, r.w - 72.0, r.h - 72.0, c.text, c.muted, accent, c.warn)
+                .map(|e| div().size_full().p(px(36.0)).child(e).into_any_element())
+                .unwrap_or_else(|| div().into_any_element()),
+            _ => div().size_full().p(px(36.0)).child(self.tile_body(page, idx, t)).into_any_element(),
+        }
+    }
+
+    fn hero_media(&self, np: &media::NowPlaying, r: Rect) -> AnyElement {
+        let c = self.colors;
+        let accent = self.media_accent();
+        let l = hero_media_layout(r);
+        let rel = |x: Rect| Rect::new(x.x - r.x, x.y - r.y, x.w, x.h);
+        let playing = np.status == media::Status::Playing;
+        let len = np.track.length.unwrap_or_default();
+        let pos = np.position();
+        let frac = if len.is_zero() { 0.0 } else { pos.as_secs_f32() / len.as_secs_f32() };
+        let art = match &self.art.image {
+            Some(i) => img(ImageSource::Render(i.clone()))
+                .size_full()
+                .rounded(px(18.0))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            None => div().size_full().rounded(px(18.0)).bg(alpha(c.text, 0.08)).into_any_element(),
+        };
+        let lyric = self
+            .current_lyric()
+            .and_then(|(lines, i)| lines.get(i).map(|l| l.text.clone()));
+        let pr = rel(l.progress);
+        div()
+            .size_full()
+            .relative()
+            .child(at(rel(l.art)).child(art))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(l.text_x - r.x))
+                    .top(px(l.art.y - r.y + 4.0))
+                    .w(px(r.x + r.w - l.text_x - 36.0))
+                    .h(px(l.art.h))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(18.0))
+                            .text_color(alpha(c.text, 0.55))
+                            .child(np.identity.to_lowercase()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(40.0))
+                            .line_height(px(46.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(c.text))
+                            .line_clamp(3)
+                            .child(np.track.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(24.0))
+                            .text_color(alpha(c.text, 0.78))
+                            .truncate()
+                            .child(np.track.artist()),
+                    )
+                    .children(lyric.map(|t| {
+                        div()
+                            .pt(px(10.0))
+                            .text_size(px(20.0))
+                            .text_color(rgb(accent))
+                            .line_clamp(2)
+                            .child(t)
+                    })),
+            )
+            .child(at(pr).child(bar(frac, accent, alpha_u32(c.text, 0.16), pr.h)))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(pr.x))
+                    .top(px(pr.y + 16.0))
+                    .w(px(pr.w))
+                    .flex()
+                    .justify_between()
+                    .font_family(self.mono.clone())
+                    .text_size(px(16.0))
+                    .text_color(alpha(c.text, 0.55))
+                    .child(mmss(pos))
+                    .child(if len.is_zero() { String::new() } else { mmss(len) }),
+            )
+            .child(at(rel(l.prev)).flex().items_center().justify_center().child(icon("prev", 40.0, c.text)))
+            .child(
+                at(rel(l.play))
+                    .rounded(px(l.play.w / 2.0))
+                    .bg(rgb(accent))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(if playing { "pause" } else { "play" }, 42.0, c.bg)),
+            )
+            .child(at(rel(l.next)).flex().items_center().justify_center().child(icon("next", 40.0, c.text)))
+            .into_any_element()
+    }
+
+    fn glance_body(&self, page: usize, idx: usize, t: &Placed, r: Rect) -> AnyElement {
+        let c = self.colors;
+        let accent = self.tile_accent(t);
+        let last = self.pages[page].iter().filter(|p| p.style == Style::Glance).last().map(|p| p.rect.y);
+        let divider = (last != Some(t.rect.y)).then(|| {
+            div()
+                .absolute()
+                .left_0()
+                .bottom_0()
+                .w_full()
+                .h(px(1.0))
+                .bg(alpha(c.text, 0.08))
+        });
+        let row = |left: AnyElement, right: Option<AnyElement>| {
+            div()
+                .size_full()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.0))
+                .child(left)
+                .children(right)
+                .children(divider)
+                .into_any_element()
+        };
+        let stacked = |label: String, value: AnyElement| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(self.label(label))
+                .child(value)
+                .into_any_element()
+        };
+        let value_size = (r.h * 0.34).min(44.0);
+        match &t.cfg.kind {
+            TileKind::Clock { seconds } => {
+                let n = chrono::Local::now();
+                let time = n.format(if *seconds { "%H:%M:%S" } else { "%H:%M" }).to_string();
+                row(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(self.number(time, "", (r.h * 0.5).min(72.0), c.text))
+                        .child(
+                            div()
+                                .text_size(px(20.0))
+                                .text_color(alpha(c.text, 0.55))
+                                .child(n.format("%A %-d %B").to_string().to_lowercase()),
+                        )
+                        .into_any_element(),
+                    None,
+                )
+            }
+            TileKind::Stat { metric, sensor } => {
+                let Some((name, value, unit, _, series, max)) = self.stat_values(*metric, sensor.as_deref())
+                else {
+                    return row(self.label("no stats").into_any_element(), None);
+                };
+                let graph = (!series.is_empty()).then(|| {
+                    div()
+                        .w(px(170.0))
+                        .h(px((r.h * 0.45).min(56.0)))
+                        .child(chart(series, max, accent))
+                        .into_any_element()
+                });
+                row(stacked(name, self.number(value, &unit, value_size, c.text).into_any_element()), graph)
+            }
+            TileKind::Volume | TileKind::Mixer => {
+                let sink = self.services.mixer.default_sink();
+                let v = sink.and_then(|d| d.volume).unwrap_or(0.0);
+                let muted = sink.is_some_and(|d| d.muted);
+                let value = if muted {
+                    div()
+                        .text_size(px(value_size * 0.8))
+                        .text_color(rgb(c.warn))
+                        .child("muted")
+                        .into_any_element()
+                } else {
+                    self.number(format!("{:.0}", v * 100.0), "%", value_size, c.text).into_any_element()
+                };
+                row(
+                    stacked("volume".into(), value),
+                    Some(
+                        div()
+                            .w(px(170.0))
+                            .child(bar(v, if muted { c.warn } else { accent }, alpha_u32(c.text, 0.15), 8.0))
+                            .into_any_element(),
+                    ),
+                )
+            }
+            TileKind::Mic => {
+                let muted = self.services.mixer.default_source().is_none_or(|d| d.muted);
+                row(
+                    stacked(
+                        "microphone".into(),
+                        div()
+                            .text_size(px(value_size * 0.8))
+                            .text_color(rgb(if muted { c.warn } else { c.text }))
+                            .child(if muted { "muted" } else { "live" })
+                            .into_any_element(),
+                    ),
+                    Some(icon(if muted { "mic-off" } else { "mic" }, 30.0, if muted { c.warn } else { accent }).into_any_element()),
+                )
+            }
+            TileKind::Stats => {
+                let v = |m| self.stat_values(m, None).map(|x| format!("{}{}", x.1, x.2)).unwrap_or_default();
+                row(
+                    stacked(
+                        "system".into(),
+                        div()
+                            .font_family(self.mono.clone())
+                            .text_size(px(24.0))
+                            .text_color(rgb(c.text))
+                            .child(format!("cpu {} · gpu {}", v(Metric::Cpu), v(Metric::Gpu)))
+                            .into_any_element(),
+                    ),
+                    None,
+                )
+            }
+            TileKind::Media => {
+                let (title, sub, playing) = match &self.services.now_playing.active {
+                    Some(np) => (np.track.title.clone(), np.track.artist(), np.status == media::Status::Playing),
+                    None => ("nothing playing".into(), String::new(), false),
+                };
+                row(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_size(px(26.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(c.text)).truncate().child(title))
+                        .child(div().text_size(px(19.0)).text_color(alpha(c.text, 0.6)).truncate().child(sub))
+                        .into_any_element(),
+                    Some(icon(if playing { "pause" } else { "play" }, 30.0, c.text).into_any_element()),
+                )
+            }
+            TileKind::Command { label, .. } | TileKind::Page { label, .. } => row(
+                div().text_size(px(28.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(c.text)).child(label.clone()).into_any_element(),
+                Some(icon("forward", 26.0, accent).into_any_element()),
+            ),
+            TileKind::Plugin { .. } => self
+                .plugins
+                .render(page, idx, r.w - 40.0, r.h, c.text, c.muted, accent, c.warn)
+                .unwrap_or_else(|| div().into_any_element()),
+        }
+    }
+
+    fn dock_body(&self, t: &Placed) -> AnyElement {
+        let c = self.colors;
+        let accent = self.tile_accent(t);
+        let (name, label, color): (String, String, u32) = match &t.cfg.kind {
+            TileKind::Command { label, .. } => (
+                t.icon.clone().unwrap_or_else(|| "terminal".into()),
+                label.clone(),
+                c.text,
+            ),
+            TileKind::Page { label, .. } => (t.icon.clone().unwrap_or_else(|| "grid".into()), label.clone(), c.text),
+            TileKind::Mic => {
+                let muted = self.services.mixer.default_source().is_none_or(|d| d.muted);
+                (
+                    if muted { "mic-off" } else { "mic" }.into(),
+                    if muted { "muted" } else { "live" }.into(),
+                    if muted { c.text } else { accent },
+                )
+            }
+            TileKind::Volume | TileKind::Mixer => ("volume".into(), "mixer".into(), c.text),
+            TileKind::Media => ("play".into(), "music".into(), c.text),
+            _ => (t.icon.clone().unwrap_or_else(|| "grid".into()), String::new(), c.text),
+        };
+        let status = match &t.cfg.kind {
+            TileKind::Command { .. } => run_label(*t.run.lock().unwrap(), Instant::now()),
+            _ => None,
+        };
+        div()
+            .size_full()
+            .px(px(26.0))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .child(icon(&name, 28.0, color))
+            .child(
+                div()
+                    .text_size(px(22.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(c.text))
+                    .child(status.map(|(s, _)| s).unwrap_or(label)),
+            )
+            .into_any_element()
     }
 
     fn media_tile(&self, t: &Placed) -> AnyElement {
@@ -2080,16 +2585,60 @@ impl Render for Deck {
                 .enumerate()
                 .map(|(i, t)| {
                     let pressed = page == self.page && self.pressed == Some(i);
-                    at(Rect { x: t.rect.x + dx, ..t.rect })
-                        .rounded(px(18.0))
-                        .bg(rgb(if pressed { c.active } else { c.tile }))
-                        .overflow_hidden()
-                        .child(self.tile_body(page, i, t))
-                        .into_any_element()
+                    let r = Rect { x: t.rect.x + dx, ..t.rect };
+                    match t.style {
+                        Style::Tile => at(r)
+                            .rounded(px(18.0))
+                            .bg(rgb(if pressed { c.active } else { c.tile }))
+                            .overflow_hidden()
+                            .child(self.tile_body(page, i, t))
+                            .into_any_element(),
+                        Style::Hero => at(r)
+                            .rounded(px(32.0))
+                            .bg(alpha(c.text, if pressed { 0.11 } else { 0.07 }))
+                            .border_1()
+                            .border_color(alpha(c.text, 0.09))
+                            .overflow_hidden()
+                            .child(self.hero_body(page, i, t, r))
+                            .into_any_element(),
+                        Style::Glance => at(r)
+                            .rounded(px(20.0))
+                            .bg(alpha(c.text, if pressed { 0.08 } else { 0.0 }))
+                            .px(px(20.0))
+                            .child(self.glance_body(page, i, t, r))
+                            .into_any_element(),
+                        Style::Dock => {
+                            let warn = matches!(t.cfg.kind, TileKind::Mic)
+                                && self.services.mixer.default_source().is_none_or(|d| d.muted);
+                            at(r)
+                                .rounded(px(DOCK_H / 2.0))
+                                .bg(if warn {
+                                    alpha(c.warn, if pressed { 0.4 } else { 0.28 })
+                                } else {
+                                    alpha(c.text, if pressed { 0.16 } else { 0.08 })
+                                })
+                                .border_1()
+                                .border_color(alpha(c.text, 0.09))
+                                .child(self.dock_body(t))
+                                .into_any_element()
+                        }
+                    }
                 })
                 .collect()
         };
         let off = self.page_offset;
+        let is_hero = self.cfg.pages.get(self.page).is_some_and(|p| p.layout == Layout::Hero);
+        let backdrop = is_hero
+            .then(|| self.art.backdrop.clone())
+            .flatten()
+            .filter(|_| self.services.now_playing.active.is_some())
+            .map(|b| {
+                div()
+                    .absolute()
+                    .size_full()
+                    .child(img(ImageSource::Render(b)).size_full().object_fit(ObjectFit::Cover))
+                    .child(div().absolute().size_full().bg(alpha(c.bg, 0.35)))
+            });
         let mut tiles = grid(self.page, off);
         if off < 0.0 && n > 1 {
             tiles.extend(grid((self.page + 1) % n, off + W));
@@ -2128,7 +2677,7 @@ impl Render for Deck {
                         .child(full_view(view)),
                 )
         });
-        root.children(tiles).children(dots).children(overlay)
+        root.children(backdrop).children(tiles).children(dots).children(overlay)
     }
 }
 
