@@ -194,7 +194,16 @@ async fn refresh(conn: &Connection, name: &str, tx: &mpsc::Sender<Event>) {
     }
 }
 
-pub async fn watch(conn: Connection, tx: mpsc::Sender<Event>) -> anyhow::Result<()> {
+fn wanted(name: &str, ignore: &[String]) -> bool {
+    name.strip_prefix(PREFIX)
+        .is_some_and(|suffix| !ignore.iter().any(|i| suffix == i || suffix.starts_with(&format!("{i}."))))
+}
+
+pub async fn watch(
+    conn: Connection,
+    tx: mpsc::Sender<Event>,
+    ignore: Vec<String>,
+) -> anyhow::Result<()> {
     let dbus = DBusProxy::new(&conn).await?;
     let mut owners = dbus.receive_name_owner_changed().await?;
     let changed = MatchRule::builder()
@@ -214,7 +223,7 @@ pub async fn watch(conn: Connection, tx: mpsc::Sender<Event>) -> anyhow::Result<
 
     let mut owner_of: HashMap<String, String> = HashMap::new();
     for name in dbus.list_names().await? {
-        if !name.starts_with(PREFIX) {
+        if !wanted(&name, &ignore) {
             continue;
         }
         if let Ok(owner) = dbus.get_name_owner(name.as_ref()).await {
@@ -228,7 +237,7 @@ pub async fn watch(conn: Connection, tx: mpsc::Sender<Event>) -> anyhow::Result<
             Some(sig) = owners.next() => {
                 let args = sig.args()?;
                 let name = args.name().to_string();
-                if !name.starts_with(PREFIX) {
+                if !wanted(&name, &ignore) {
                     continue;
                 }
                 if let Some(old) = args.old_owner().as_ref() {
@@ -361,6 +370,16 @@ mod tests {
         assert_eq!(p.volume, Some(0.4));
         assert!(p.caps.next && !p.caps.previous);
         assert_eq!(p.track.title, "bad idea right?");
+    }
+
+    #[test]
+    fn ignores_players() {
+        let ignore = vec!["playerctld".to_string()];
+        assert!(!wanted("org.mpris.MediaPlayer2.playerctld", &ignore));
+        assert!(!wanted("org.mpris.MediaPlayer2.playerctld.instance42", &ignore));
+        assert!(wanted("org.mpris.MediaPlayer2.cider", &ignore));
+        assert!(wanted("org.mpris.MediaPlayer2.playerctldx", &ignore));
+        assert!(!wanted("org.freedesktop.Notifications", &ignore));
     }
 
     #[test]

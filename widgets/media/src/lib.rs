@@ -21,6 +21,7 @@ pub struct Config {
     pub cider_url: Option<String>,
     pub cider_token: Option<String>,
     pub cider_poll: Duration,
+    pub ignore_players: Vec<String>,
 }
 
 impl Default for Config {
@@ -29,6 +30,7 @@ impl Default for Config {
             cider_url: Some(cider::DEFAULT_URL.to_owned()),
             cider_token: None,
             cider_poll: Duration::from_secs(1),
+            ignore_players: vec!["playerctld".to_owned()],
         }
     }
 }
@@ -66,8 +68,9 @@ impl Media {
         };
         let (mpris_tx, mpris_rx) = mpsc::channel(64);
         if let Some(conn) = conn.clone() {
+            let ignore = cfg.ignore_players;
             tokio::spawn(async move {
-                if let Err(e) = mpris::watch(conn, mpris_tx).await {
+                if let Err(e) = mpris::watch(conn, mpris_tx, ignore).await {
                     tracing::warn!("media: mpris watcher stopped: {e}");
                 }
             });

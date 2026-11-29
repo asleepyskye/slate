@@ -15,14 +15,15 @@ running log so work can be picked back up. newest at the bottom of each section.
 - [x] flake: real esp-idf v6.1 hash
 - [x] phase 0: protocol fixes + round-trip tests (`cargo test -p lib`, 7 pass)
 - [x] phase 0: software builds (application.rs removed, usb endpoint addresses 0x01/0x81)
-- [ ] 5a media: crate scaffold, mpris source, cider source, merge, watch example, tests
+- [x] 5a media: data layer done (`widgets/media`): mpris + cider + merge + art + `watch` example. 16 unit tests + 1 private-bus integration test pass
+- [ ] 5a media: **not verified against a live cider yet** (cider wasn't running). to check: open cider, `CIDER_TOKEN=... cargo run -p media --example watch`, then try p/n/l/a
 - [ ] 5b sysstats: crate scaffold, sampler, rates, gpu, watch example, tests
 - [ ] 5c audio: crate scaffold, pw-dump parser, monitor loop, wpctl commands, watch example, tests
 - [ ] phase 1 firmware fixes (can't be hardware-tested from here, compile-check only)
 
 ## next up
 
-5a media crate (`widgets/media`).
+5b sysstats crate (`widgets/sysstats`).
 
 ## log
 
@@ -30,3 +31,9 @@ running log so work can be picked back up. newest at the bottom of each section.
 - 2026-11-29: `.gitignore` gained `.direnv/` and `build.log`
 - 2026-11-29: dev shell wouldn't build: hash mismatch on esp-idf source. cause + fix in PLAN.md phase 0
 - 2026-11-29: phase 0 done. `Header::parse` now validates kind + body length (`MAX_BODY_LEN` = 1280*720*3, same as the firmware decoder buffer). `Sendable::parse` returns `Option<Self>` (unaligned read). `Metadata::parse(kind, bytes)` added for the firmware receiver. lib consts renamed `VENDOR_ITF_SLATE_RX/TX` → `EP_SLATE_OUT/IN` since they're endpoint addresses
+- 2026-11-29: media notes:
+  - zbus is 6.x now: `Value` → `Variant`, proxy/match-rule builders don't return `Result` until `.build()`, proxy trait has to be `pub` to use the generated proxy outside the module
+  - `playerctld` re-exports whichever player was used last, so it's ignored by default (`Config::ignore_players`)
+  - cider with mpris off still works: it shows up as `PlayerId::CiderRpc` driven entirely by the rpc
+  - rating/add-to-library go to cider's rpc even when cider is the mpris player; everything else uses mpris
+  - integration test (`tests/mpris_bus.rs`) spins up its own `dbus-daemon` and a fake `mpris-server` player, so it never touches your real session
