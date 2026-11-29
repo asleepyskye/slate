@@ -74,3 +74,4 @@ phase 6 wasm plugins, then phase 7 packaging.
 - 2026-11-29: firmware: refresh-done synced flips, stale-frame dropping, 60 Hz rgb888 timing (1000 Mbit/s lanes, 60 MHz pixel clock). flashed, boots clean; panel output not yet confirmed by the human
 - 2026-11-29: lyrics: position jitter smoothing (suspected freeze cause, unconfirmed since cider was paused), constant-size lines, anchored current line
 - 2026-11-29: home layout implemented (hero + glances + dock over the art backdrop), default config switched to it; grid layout still supported
+- 2026-11-29: mirror over http (`--mirror`, localhost:7373, mjpeg), `[background]` colour/gradient/image

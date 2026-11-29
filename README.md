@@ -50,6 +50,10 @@ tiles on the grid are previews. tapping one opens it fullscreen (media, mixer, s
 
 looks: `font`/`mono_font = "system"` resolve through fontconfig (`sans-serif` / `monospace`). `[theme] accent` sets the accent (default `#ff7eb3`), any tile can override it with `accent = "#rrggbb"`, and `media_accent = "art"` takes the media views' accent from the album art. `[mixer] hide = ["app"]` hides apps from the mixer; streams also only show up after they've existed for 1.5s, so ui sounds don't flash in and out.
 
+**mirror for presenting:** `slate --mirror` (or `[mirror] listen = "127.0.0.1:7373"`) serves the screen at http://127.0.0.1:7373, a page you can fullscreen or add to obs as a browser source. it's localhost-only by default, frames are only encoded while someone watches, and it works without the device (`--no-usb --mirror`).
+
+**background:** `[background]` takes `color = "#rrggbb"`, `gradient = { from = "#…", to = "#…", angle = 160 }` or `image = "~/Pictures/wall.jpg"` (with `blur = true` and `dim = 0.3`). `art = true` layers the blurred album art on top on hero pages while music plays.
+
 cider extras (likes, library, up next) need cider's rpc token: settings → connectivity → manage external application access, then `[cider] token_file = "/path/to/token"`.
 
 ## firmware

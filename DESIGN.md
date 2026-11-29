@@ -418,7 +418,17 @@ the presentation angle is how llms are hurting open source. these are the things
 - the home layout was built and checked entirely through rendered pngs: claude looked at its own output, decided it looked right, and moved on. the human hasn't seen it yet
 - taps in previews were restricted to things that don't touch the human's real music player (open views, switch pages). testing the play/skip buttons would have meant playing and skipping in the human's actual cider session. that's a real limit on how much an agent can verify safely on someone's own machine
 
-### 6.17 the other side, for honesty
+### 6.17 a screen-sharing server, added in passing
+
+- "make it so i can mirror the screen for presentations" became an http server inside the app, written in a few minutes with a hand-rolled request parser. it binds to localhost by default, which was a deliberate choice, but a one-line config change (`listen = "0.0.0.0:7373"`) puts the deck's screen (track names, cpu stats, whatever widgets show) on the network with no authentication
+- the config editor then put a **write** api on that same server, where config can contain shell commands (6.19). it's the kind of feature growth where a quick convenience becomes an attack surface, one prompt at a time
+- the hand-written http handling is ~150 lines with tests for the happy paths only: no limits on header size, no request timeouts on reads, one thread per connection
+
+### 6.18 the model caught its own design bug by looking
+
+- with nothing playing, the new home layout showed two clocks (the hero's fallback and the clock glance). this was only noticed because a mirror test frame happened to show it. no test asserted "no duplicate widgets", and none would have been written for it
+
+### 6.19 the other side, for honesty
 
 things in this session that open source arguably benefits from:
 
