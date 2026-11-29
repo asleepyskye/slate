@@ -15,6 +15,13 @@ pub enum RunState {
 
 pub type RunHandle = Arc<Mutex<Option<RunState>>>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub media: bool,
+    pub stats: bool,
+    pub mixer: bool,
+}
+
 pub struct Services {
     pub rt: tokio::runtime::Runtime,
     pub media: Option<media::Media>,
@@ -72,25 +79,31 @@ impl Services {
         })
     }
 
-    pub fn poll(&mut self) -> bool {
-        let mut changed = false;
+    pub fn poll(&mut self) -> Changes {
+        let mut c = Changes::default();
         if let Some(rx) = &mut self.media_rx
             && rx.has_changed().unwrap_or(false)
         {
             self.now_playing = rx.borrow_and_update().clone();
-            changed = true;
+            c.media = true;
         }
         if let Some(rx) = &mut self.stats_rx
             && rx.has_changed().unwrap_or(false)
         {
             self.system = Some(rx.borrow_and_update().clone());
-            changed = true;
+            c.stats = true;
         }
         if self.audio_rx.has_changed().unwrap_or(false) {
             self.mixer = self.audio_rx.borrow_and_update().clone();
-            changed = true;
+            c.mixer = true;
         }
-        changed
+        c
+    }
+
+    pub fn stats_interval(&self, d: Duration) {
+        if let Some(s) = &self.stats {
+            s.set_interval(d);
+        }
     }
 
     pub fn media(&self, c: media::Command) {

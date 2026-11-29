@@ -124,16 +124,17 @@ pub fn encode_jpeg(
 const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
 pub fn dither_565(rgb: &mut [u8], w: u32) {
-    for (i, px) in rgb.chunks_exact_mut(3).enumerate() {
-        let x = (i as u32 % w) as usize;
-        let y = (i as u32 / w) as usize;
-        let t = BAYER[y & 3][x & 3] as f32 / 16.0;
-        for (c, bits) in [(0usize, 5u32), (1, 6), (2, 5)] {
-            let step = (1u32 << (8 - bits)) as f32;
-            let levels = ((1u32 << bits) - 1) as f32;
-            let v = px[c] as f32 / step;
-            let q = (v.floor() + if v.fract() > t { 1.0 } else { 0.0 }).min(levels);
-            px[c] = (q * step + step / 2.0).min(255.0) as u8;
+    let w = w as usize;
+    for (y, row) in rgb.chunks_exact_mut(w * 3).enumerate() {
+        let bayer = &BAYER[y & 3];
+        for (x, px) in row.chunks_exact_mut(3).enumerate() {
+            let t = bayer[x & 3] as u16;
+            let r = ((px[0] as u16 + (t >> 1)).saturating_sub(4) >> 3).min(31);
+            let g = ((px[1] as u16 + (t >> 2)).saturating_sub(2) >> 2).min(63);
+            let b = ((px[2] as u16 + (t >> 1)).saturating_sub(4) >> 3).min(31);
+            px[0] = (r * 8 + 4) as u8;
+            px[1] = (g * 4 + 2) as u8;
+            px[2] = (b * 8 + 4) as u8;
         }
     }
 }
@@ -254,15 +255,20 @@ mod tests {
 
     #[test]
     fn dither_lands_mid_bucket() {
-        let mut rgb = vec![100u8; 4 * 4 * 3];
+        let mut rgb = vec![101u8; 4 * 4 * 3];
         dither_565(&mut rgb, 4);
         for px in rgb.chunks_exact(3) {
             assert_eq!(px[0] % 8, 4, "red sits mid-bucket");
             assert_eq!(px[1] % 4, 2, "green sits mid-bucket");
-            assert!((px[0] as i32 - 100).abs() <= 8);
+            assert!((px[0] as i32 - 101).abs() <= 8);
         }
         let reds: std::collections::HashSet<u8> = rgb.chunks_exact(3).map(|p| p[0]).collect();
         assert_eq!(reds.len(), 2, "a between-levels value dithers across two levels");
+        let avg: f32 = rgb.chunks_exact(3).map(|p| p[0] as f32).sum::<f32>() / 16.0;
+        assert!((avg - 101.0).abs() < 3.0, "dither keeps the average, got {avg}");
+        let mut white = vec![255u8; 3];
+        dither_565(&mut white, 1);
+        assert_eq!(white, [252, 254, 252]);
     }
 
     #[test]

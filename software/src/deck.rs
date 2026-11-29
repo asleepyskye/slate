@@ -204,6 +204,7 @@ fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
 
 const FULL: Rect = Rect::new(0.0, 0.0, W, H);
 const PAGE_ANIM: Duration = Duration::from_millis(240);
+const LYRIC_ANIM: Duration = Duration::from_millis(420);
 const OPEN_ANIM: Duration = Duration::from_millis(260);
 const CLOSE_ANIM: Duration = Duration::from_millis(200);
 
@@ -302,11 +303,23 @@ pub struct Deck {
     pub plugins: Plugins,
     art: Art,
     first_seen: HashMap<u32, Instant>,
-    last_second: i64,
     lyrics_mode: bool,
     lyric_line: Option<usize>,
     anim: Option<Anim>,
     page_offset: f32,
+    last_tick: i64,
+    last_media_sig: String,
+    stats_fast: bool,
+    lyric_changed: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Needs {
+    media: bool,
+    stats: bool,
+    mixer: bool,
+    minutes: bool,
+    seconds: bool,
 }
 
 fn mmss(d: Duration) -> String {
@@ -438,11 +451,14 @@ impl Deck {
                 stale: Vec::new(),
             },
             first_seen: HashMap::new(),
-            last_second: 0,
             lyrics_mode: false,
             lyric_line: None,
             anim: None,
             page_offset: 0.0,
+            last_tick: 0,
+            last_media_sig: String::new(),
+            lyric_changed: None,
+            stats_fast: true,
             cfg: cfg.clone(),
         };
         d.reconfigure(cfg);
@@ -496,7 +512,15 @@ impl Deck {
     }
 
     pub fn animating(&self) -> bool {
-        self.anim.is_some() || self.page_offset != 0.0
+        self.anim.is_some() || self.page_offset != 0.0 || self.lyric_anim().is_some()
+    }
+
+    fn lyric_anim(&self) -> Option<f32> {
+        if !(self.lyrics_mode && matches!(self.full, Some((_, Full::Media)))) {
+            return None;
+        }
+        let since = self.lyric_changed?.elapsed();
+        (since < LYRIC_ANIM).then(|| ease_out(since.as_secs_f32() / LYRIC_ANIM.as_secs_f32()))
     }
 
     fn anim_progress(start: Instant, dur: Duration, now: Instant) -> f32 {
@@ -586,35 +610,107 @@ impl Deck {
         }
     }
 
+    fn needs(&self) -> Needs {
+        let mut n = Needs::default();
+        let now = Instant::now();
+        match self.full {
+            Some((_, Full::Media)) => n.media = true,
+            Some((_, Full::Mixer)) => n.mixer = true,
+            Some((_, Full::System)) => n.stats = true,
+            Some((_, Full::Clock)) => n.minutes = true,
+            Some((_, Full::Plugin(_))) => {}
+            None => {
+                for t in &self.pages[self.page] {
+                    match &t.cfg.kind {
+                        TileKind::Media => n.media = true,
+                        TileKind::Stat { .. } | TileKind::Stats => n.stats = true,
+                        TileKind::Mic | TileKind::Volume | TileKind::Mixer => n.mixer = true,
+                        TileKind::Clock { seconds } => {
+                            n.minutes = true;
+                            n.seconds |= *seconds;
+                        }
+                        TileKind::Command { .. } => {
+                            n.seconds |= run_label(*t.run.lock().unwrap(), now).is_some()
+                        }
+                        TileKind::Page { .. } | TileKind::Plugin { .. } => {}
+                    }
+                }
+            }
+        }
+        n
+    }
+
+    fn media_sig(&self) -> String {
+        let Some(np) = &self.services.now_playing.active else {
+            return String::new();
+        };
+        let extras = np.cider.as_ref();
+        format!(
+            "{:?}|{:?}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{:?}",
+            np.player,
+            np.status,
+            np.track.title,
+            np.track.artist(),
+            np.track.album,
+            np.art.as_ref().map(|a| &a.url),
+            np.shuffle,
+            np.repeat,
+            extras.and_then(|e| e.liked),
+            extras.map(|e| e.lyrics.is_some()),
+            np.position().as_secs(),
+            self.lyric_line,
+        )
+    }
+
     pub fn poll(&mut self) -> bool {
         let was_animating = self.animating();
         self.step_anim(Instant::now());
-        let mut changed = self.services.poll() || was_animating;
+        let need = self.needs();
+        let got = self.services.poll();
+        let mut changed = was_animating;
+
+        if need.stats != self.stats_fast {
+            self.stats_fast = need.stats;
+            self.services.stats_interval(Duration::from_secs(if need.stats { 1 } else { 5 }));
+        }
+        changed |= need.stats && got.stats;
+        changed |= need.mixer && got.mixer;
+
         let now = chrono::Local::now().timestamp();
-        if now != self.last_second {
-            self.last_second = now;
+        let tick = if need.seconds { now } else { now / 60 };
+        if (need.seconds || need.minutes) && tick != self.last_tick {
+            self.last_tick = tick;
             changed = true;
         }
         if self.plugins.poll() {
             changed = true;
         }
-        let line = self.current_lyric().map(|(_, i)| i);
-        if line != self.lyric_line {
-            self.lyric_line = line;
-            changed = true;
+        if need.media {
+            let line = self.current_lyric().map(|(_, i)| i);
+            if line != self.lyric_line {
+                self.lyric_line = line;
+                self.lyric_changed = Some(Instant::now());
+            }
+            let sig = self.media_sig();
+            if sig != self.last_media_sig {
+                self.last_media_sig = sig;
+                changed = true;
+            }
         }
-        let at = Instant::now();
-        let ids: Vec<u32> = self.services.mixer.playback.iter().map(|s| s.id).collect();
-        self.first_seen.retain(|id, _| ids.contains(id));
-        for id in ids {
-            self.first_seen.entry(id).or_insert(at);
-        }
-        if self
-            .first_seen
-            .values()
-            .any(|t| at.duration_since(*t) < STREAM_SETTLE + Duration::from_millis(100))
-        {
-            changed = true;
+        if need.mixer {
+            let at = Instant::now();
+            let ids: Vec<u32> = self.services.mixer.playback.iter().map(|s| s.id).collect();
+            self.first_seen.retain(|id, _| ids.contains(id));
+            for id in ids {
+                self.first_seen.entry(id).or_insert(at);
+            }
+            let settling = |t: &Instant| {
+                let age = at.duration_since(*t);
+                age >= STREAM_SETTLE && age < STREAM_SETTLE + Duration::from_millis(150)
+            };
+            if self.first_seen.values().any(settling) {
+                changed = true;
+            }
         }
         changed
     }
@@ -1628,9 +1724,13 @@ impl Deck {
     }
 
     fn lyrics_panel(&self, r: Rect, accent: u32) -> AnyElement {
+        const BIG: f32 = 48.0;
+        const SMALL: f32 = 30.0;
+        const GAP: f32 = 18.0;
         let c = self.colors;
         let lines = self.lyrics().unwrap_or_default();
-        let cur = self.current_lyric().map(|(_, i)| i);
+        let cur = self.lyric_line;
+        let t = self.lyric_anim().unwrap_or(1.0);
         let anchor = cur.unwrap_or(0) as isize;
         let rows: Vec<AnyElement> = (-2isize..=5)
             .map(|d| {
@@ -1640,36 +1740,48 @@ impl Deck {
                     .flatten()
                     .map(|l| l.text.clone())
                     .unwrap_or_default();
-                let is_cur = cur.is_some() && d == 0;
-                let fade = match d {
-                    0 if cur.is_some() => 1.0,
-                    -1 | 1 => 0.5,
-                    -2 | 2 => 0.32,
+                let rest = match d.abs() {
+                    1 => 0.5,
+                    2 => 0.32,
                     _ => 0.2,
                 };
-                let size = if is_cur { 40.0 } else { 26.0 };
+                let (size, fade, bold) = match (d, cur.is_some()) {
+                    (0, true) => (lerp(SMALL, BIG, t), lerp(0.5, 1.0, t), true),
+                    (-1, true) => (lerp(BIG, SMALL, t), lerp(1.0, 0.5, t), t < 0.5),
+                    _ => (SMALL, rest, false),
+                };
                 let row = div()
                     .text_size(px(size))
                     .line_height(px(size * 1.22))
-                    .text_color(if is_cur { rgb(c.text).into() } else { alpha(c.text, fade) })
+                    .text_color(if fade >= 0.999 { rgb(c.text).into() } else { alpha(c.text, fade) })
                     .line_clamp(2)
                     .child(text);
-                if is_cur {
+                if bold {
                     row.font_weight(FontWeight::BOLD).into_any_element()
                 } else {
                     row.into_any_element()
                 }
             })
             .collect();
+        let shift = (1.0 - t) * (SMALL * 1.22 + GAP);
         at(r)
-            .flex()
-            .flex_col()
-            .justify_center()
-            .gap(px(16.0))
-            .children((cur.is_none()).then(|| {
-                div().text_size(px(30.0)).text_color(rgb(accent)).child("♪")
-            }))
-            .children(rows)
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(shift))
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(GAP))
+                    .children((cur.is_none()).then(|| {
+                        div().text_size(px(36.0)).text_color(rgb(accent)).child("♪")
+                    }))
+                    .children(rows),
+            )
             .into_any_element()
     }
 

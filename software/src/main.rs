@@ -91,16 +91,21 @@ fn native_to_logical(cfg: &config::Config, t: &lib::protocol::TouchInput) -> Opt
 }
 
 struct EncodeJob {
-    img: image::RgbaImage,
+    img: Arc<image::RgbaImage>,
     rotation: Rotation,
     quality: u8,
     chroma: frame::Chroma,
     panel: frame::Panel,
+    moving: bool,
 }
+
+const IDLE_WAIT: Duration = Duration::from_millis(100);
+const KEYFRAME: Duration = Duration::from_secs(3);
 
 fn spawn_encoder(
     input: Arc<Slot<EncodeJob>>,
     output: Arc<Slot<Vec<u8>>>,
+    last_jpeg: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     pixel_format: Arc<std::sync::atomic::AtomicU8>,
     stats: mpsc::Sender<Duration>,
 ) {
@@ -115,11 +120,14 @@ fn spawn_encoder(
                 let (mut rgb, w, h) =
                     frame::rotate_to_rgb(job.img.as_raw(), job.img.width(), job.img.height(), job.rotation);
                 let reported = pixel_format.load(std::sync::atomic::Ordering::Relaxed);
-                if job.panel.resolve(reported) == frame::Panel::Rgb565 {
+                if !job.moving && job.panel.resolve(reported) == frame::Panel::Rgb565 {
                     frame::dither_565(&mut rgb, w);
                 }
                 match frame::encode_jpeg(&rgb, w, h, job.quality, job.chroma) {
                     Ok(jpeg) => {
+                        if !job.moving {
+                            *last_jpeg.lock().unwrap() = Some(jpeg.clone());
+                        }
                         output.put(jpeg);
                         let _ = stats.send(start.elapsed());
                     }
@@ -172,26 +180,31 @@ fn main() -> anyhow::Result<()> {
         .filter(|&b| b)
         .map(|_| usb::spawn(touch_tx));
     let to_encode: Arc<Slot<EncodeJob>> = Arc::default();
+    let last_jpeg: Arc<std::sync::Mutex<Option<Vec<u8>>>> = Arc::default();
     let (enc_tx, enc_rx) = mpsc::channel();
     if let Some(link) = &link {
         spawn_encoder(
             to_encode.clone(),
             link.frames.clone(),
+            last_jpeg.clone(),
             link.pixel_format.clone(),
             enc_tx,
         );
     }
-    let job = |img: image::RgbaImage, cfg: &config::Config, moving: bool| EncodeJob {
+    let job = |img: Arc<image::RgbaImage>, cfg: &config::Config, moving: bool| EncodeJob {
         img,
         rotation: cfg.rotation,
         quality: if moving { cfg.quality.min(75) } else { cfg.quality },
         chroma: cfg.chroma,
         panel: cfg.panel,
+        moving,
     };
 
     let mut recognizer = Recognizer::new(Tuning::default());
     let mut last_tick = Instant::now();
-    let mut last_raw: Option<Vec<u8>> = None;
+    let mut last_frame: Option<Arc<image::RgbaImage>> = None;
+    let mut early_touches: Vec<lib::protocol::TouchInput> = Vec::new();
+    let mut was_moving = false;
     let mut last_sent = Instant::now();
     let mut frame_no: u32 = 0;
     let mut window_start = Instant::now();
@@ -221,7 +234,8 @@ fn main() -> anyhow::Result<()> {
         }
 
         let mut gestures = Vec::new();
-        while let Ok(t) = touch_rx.try_recv() {
+        let touches: Vec<_> = early_touches.drain(..).chain(touch_rx.try_iter()).collect();
+        for t in touches {
             let logical = native_to_logical(&cfg, &t);
             if a.debug_touch {
                 eprintln!(
@@ -266,7 +280,9 @@ fn main() -> anyhow::Result<()> {
         last_tick = start;
         cx.run_until_parked();
 
-        if dirty || frame_no == 0 {
+        let settled = was_moving && !animating;
+        was_moving = animating;
+        if dirty || frame_no == 0 || settled {
             let t = Instant::now();
             let img = cx.update_window(any, |_, window, cx| {
                 window.draw(cx).clear(cx);
@@ -274,9 +290,12 @@ fn main() -> anyhow::Result<()> {
             })??;
             render_time += t.elapsed();
             drawn += 1;
-            let changed = last_raw.as_deref() != Some(img.as_raw().as_slice());
-            if changed {
-                last_raw = Some(img.as_raw().clone());
+            let changed = last_frame
+                .as_ref()
+                .is_none_or(|l| l.as_raw() != img.as_raw());
+            if changed || settled {
+                let img = Arc::new(img);
+                last_frame = Some(img.clone());
                 if link.is_some() {
                     to_encode.put(job(img, &cfg, animating));
                     last_sent = start;
@@ -285,12 +304,10 @@ fn main() -> anyhow::Result<()> {
         }
 
         if a.png.is_some() && frame_no + 1 >= a.frames.max(1) + (a.tap_every + 1) * a.taps.len() as u32 + 1 {
-            if let (Some(out), Some(raw)) = (&a.png, &last_raw) {
-                let img = image::RgbaImage::from_raw(cfg.width, cfg.height, raw.clone())
-                    .ok_or_else(|| anyhow::anyhow!("bad frame size"))?;
+            if let (Some(out), Some(img)) = (&a.png, &last_frame) {
                 if a.device_preview {
                     let (sim, bytes) =
-                        frame::device_view(&img, cfg.rotation, cfg.quality, cfg.chroma, cfg.panel)?;
+                        frame::device_view(img, cfg.rotation, cfg.quality, cfg.chroma, cfg.panel)?;
                     sim.save(out)?;
                     eprintln!("wrote {} (device preview, jpeg {} bytes)", out.display(), bytes);
                 } else {
@@ -301,12 +318,13 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
 
-        if let (Some(link), Some(raw)) = (&link, &last_raw)
+        if let Some(link) = &link
             && link.connected.load(std::sync::atomic::Ordering::Relaxed)
-            && start.duration_since(last_sent) > Duration::from_secs(2)
-            && let Some(img) = image::RgbaImage::from_raw(cfg.width, cfg.height, raw.clone())
+            && start.duration_since(last_sent) > KEYFRAME
         {
-            to_encode.put(job(img, &cfg, false));
+            if let Some(jpeg) = last_jpeg.lock().unwrap().clone() {
+                link.frames.put(jpeg);
+            }
             last_sent = start;
         }
 
@@ -325,8 +343,17 @@ fn main() -> anyhow::Result<()> {
         }
 
         frame_no = frame_no.wrapping_add(1);
-        if let Some(rest) = frame_dt.checked_sub(start.elapsed()) {
-            std::thread::sleep(rest);
+        if animating || a.png.is_some() || link.is_none() {
+            if let Some(rest) = frame_dt.checked_sub(start.elapsed()) {
+                std::thread::sleep(rest);
+            }
+        } else {
+            let wait = IDLE_WAIT.saturating_sub(start.elapsed());
+            match touch_rx.recv_timeout(wait) {
+                Ok(t) => early_touches.push(t),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(wait),
+            }
         }
     }
 }

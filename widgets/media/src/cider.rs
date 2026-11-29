@@ -392,11 +392,14 @@ pub async fn poll(
                 None
             }
         };
-        let up = snap.is_some();
+        let wait = match &snap {
+            Some(s) if s.playing => interval,
+            Some(_) => interval * 3,
+            None => interval * 5,
+        };
         if tx.send(snap).await.is_err() {
             return;
         }
-        let wait = if up { interval } else { interval * 5 };
         tokio::select! {
             _ = tokio::time::sleep(wait) => {}
             _ = poke.notified() => {}
