@@ -20,19 +20,84 @@ struct Latest {
     jpeg: Option<Arc<Vec<u8>>>,
 }
 
+const EDITOR: &str = include_str!("editor.html");
+const MAX_BODY: usize = 1 << 20;
+
 #[derive(Clone)]
 pub struct Mirror {
     latest: Arc<(Mutex<Latest>, Condvar)>,
     viewers: Arc<AtomicUsize>,
+    editor: Option<Arc<crate::editor::Editor>>,
     pub addr: SocketAddr,
 }
 
+struct Request {
+    method: String,
+    path: String,
+    host: Option<String>,
+    origin: Option<String>,
+    json: bool,
+    body: Vec<u8>,
+}
+
+fn read_request(reader: &mut BufReader<TcpStream>) -> std::io::Result<Request> {
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let mut parts = line.split_whitespace();
+    let method = parts.next().unwrap_or("GET").to_owned();
+    let path = parts.next().unwrap_or("/").to_owned();
+    let (mut host, mut origin, mut json, mut len) = (None, None, false, 0usize);
+    loop {
+        let mut h = String::new();
+        if reader.read_line(&mut h)? == 0 || h.trim().is_empty() {
+            break;
+        }
+        if let Some((k, v)) = h.split_once(':') {
+            let v = v.trim().to_owned();
+            match k.trim().to_ascii_lowercase().as_str() {
+                "host" => host = Some(v),
+                "origin" => origin = Some(v),
+                "content-type" => json = v.starts_with("application/json"),
+                "content-length" => len = v.parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+    }
+    let mut body = vec![0u8; len.min(MAX_BODY)];
+    std::io::Read::read_exact(reader, &mut body)?;
+    Ok(Request {
+        method,
+        path,
+        host,
+        origin,
+        json,
+        body,
+    })
+}
+
+fn respond(out: &mut TcpStream, code: &str, ctype: &str, body: &[u8]) -> std::io::Result<()> {
+    write!(
+        out,
+        "HTTP/1.1 {code}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    )?;
+    out.write_all(body)
+}
+
+fn local_name(v: &str, port: u16) -> bool {
+    let v = v.trim_start_matches("http://");
+    [format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")]
+        .iter()
+        .any(|ok| v == ok)
+}
+
 impl Mirror {
-    pub fn start(addr: &str) -> anyhow::Result<Self> {
+    pub fn start(addr: &str, editor: Option<crate::editor::Editor>) -> anyhow::Result<Self> {
         let listener = TcpListener::bind(addr)?;
         let m = Mirror {
             latest: Arc::default(),
             viewers: Arc::default(),
+            editor: editor.map(Arc::new),
             addr: listener.local_addr()?,
         };
         let server = m.clone();
@@ -72,13 +137,75 @@ impl Mirror {
         l.jpeg.clone().map(|j| (l.seq, j))
     }
 
+    fn api(&self, req: &Request) -> (&'static str, String) {
+        let Some(ed) = &self.editor else {
+            return ("404 Not Found", r#"{"error":"editor disabled"}"#.into());
+        };
+        let port = self.addr.port();
+        let host_ok = req.host.as_deref().is_some_and(|h| local_name(h, port));
+        let origin_ok = req.origin.as_deref().is_none_or(|o| local_name(o, port));
+        if !host_ok || !origin_ok {
+            return ("403 Forbidden", r#"{"error":"only http://127.0.0.1 / localhost may use the editor api"}"#.into());
+        }
+        let writes = req.method == "POST";
+        if writes && !req.json {
+            return ("415 Unsupported Media Type", r#"{"error":"send application/json"}"#.into());
+        }
+        let body: serde_json::Value = if writes {
+            match serde_json::from_slice(&req.body) {
+                Ok(v) => v,
+                Err(e) => return ("400 Bad Request", serde_json::json!({ "error": e.to_string() }).to_string()),
+            }
+        } else {
+            serde_json::Value::Null
+        };
+        let state = |r: anyhow::Result<()>| match r.and_then(|_| ed.state()) {
+            Ok(s) => ("200 OK", serde_json::to_string(&s).unwrap_or_default()),
+            Err(e) => ("400 Bad Request", serde_json::json!({ "error": format!("{e:#}") }).to_string()),
+        };
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/api/config") => state(Ok(())),
+            ("GET", "/api/catalog") => ("200 OK", crate::editor::catalog().to_string()),
+            ("POST", "/api/ops") => {
+                let ops: Result<Vec<crate::editor::Op>, _> =
+                    serde_json::from_value(body.get("ops").cloned().unwrap_or_default());
+                match ops {
+                    Ok(ops) => state(ed.apply_ops(&ops)),
+                    Err(e) => ("400 Bad Request", serde_json::json!({ "error": e.to_string() }).to_string()),
+                }
+            }
+            ("POST", "/api/raw") => {
+                let text = body.get("text").and_then(|t| t.as_str()).unwrap_or_default();
+                state(ed.save_text(text))
+            }
+            ("POST", "/api/validate") => {
+                let text = body.get("text").and_then(|t| t.as_str()).unwrap_or_default();
+                match crate::editor::Editor::validate_text(text) {
+                    Ok(()) => ("200 OK", r#"{"ok":true}"#.into()),
+                    Err(e) => ("200 OK", serde_json::json!({ "ok": false, "error": format!("{e:#}") }).to_string()),
+                }
+            }
+            _ => ("404 Not Found", r#"{"error":"not found"}"#.into()),
+        }
+    }
+
     fn serve(&self, conn: TcpStream) -> std::io::Result<()> {
         conn.set_write_timeout(Some(Duration::from_secs(5)))?;
+        conn.set_read_timeout(Some(Duration::from_secs(5)))?;
         let mut reader = BufReader::new(conn.try_clone()?);
-        let mut request = String::new();
-        reader.read_line(&mut request)?;
-        let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
+        let req = read_request(&mut reader)?;
+        let path = req.path.clone();
         let mut out = conn;
+        if path.starts_with("/api/") {
+            let (code, body) = self.api(&req);
+            return respond(&mut out, code, "application/json", body.as_bytes());
+        }
+        if path == "/config" {
+            return match &self.editor {
+                Some(_) => respond(&mut out, "200 OK", "text/html; charset=utf-8", EDITOR.as_bytes()),
+                None => respond(&mut out, "404 Not Found", "text/plain", b"editor disabled"),
+            };
+        }
         match path.as_str() {
             "/" => {
                 write!(
@@ -158,9 +285,50 @@ mod tests {
         buf
     }
 
+    fn request(addr: SocketAddr, raw: &str) -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(raw.as_bytes()).unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    }
+
+    #[test]
+    fn editor_api_guards_writes() {
+        let dir = std::env::temp_dir().join(format!("slate-api-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("config.toml");
+        let m = Mirror::start("127.0.0.1:0", Some(crate::editor::Editor::new(path.clone()))).unwrap();
+        let port = m.addr.port();
+        let body = r##"{"ops":[{"op":"set","path":["theme","accent"],"value":"#abcdef"}]}"##;
+        let post = |host: &str, origin: Option<&str>, ctype: &str| {
+            let origin = origin.map(|o| format!("Origin: {o}\r\n")).unwrap_or_default();
+            request(
+                m.addr,
+                &format!(
+                    "POST /api/ops HTTP/1.1\r\nHost: {host}\r\n{origin}Content-Type: {ctype}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                ),
+            )
+        };
+        assert!(post("evil.example", None, "application/json").starts_with("HTTP/1.1 403"));
+        assert!(post(&format!("127.0.0.1:{port}"), Some("http://evil.example"), "application/json").starts_with("HTTP/1.1 403"));
+        assert!(post(&format!("127.0.0.1:{port}"), None, "text/plain").starts_with("HTTP/1.1 415"));
+        assert!(!path.exists(), "rejected requests don't write");
+        let ok = post(&format!("127.0.0.1:{port}"), Some(&format!("http://127.0.0.1:{port}")), "application/json");
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("#abcdef"));
+        let page = request(m.addr, &format!("GET /config HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"));
+        assert!(page.starts_with("HTTP/1.1 200") && page.contains("<html"));
+        let cat = request(m.addr, &format!("GET /api/catalog HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"));
+        assert!(cat.contains("\"kinds\""));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn serves_page_frame_and_stream() {
-        let m = Mirror::start("127.0.0.1:0").unwrap();
+        let m = Mirror::start("127.0.0.1:0", None).unwrap();
         assert!(!m.watching());
 
         let page = String::from_utf8(get(m.addr, "/", 4096)).unwrap();

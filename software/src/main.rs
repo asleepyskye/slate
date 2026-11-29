@@ -3,6 +3,7 @@
 mod assets;
 mod config;
 mod deck;
+mod editor;
 mod frame;
 mod mirror;
 mod plugins;
@@ -34,9 +35,10 @@ struct Args {
     debug_touch: bool,
     device_preview: bool,
     mirror: bool,
+    editor: bool,
 }
 
-const HELP: &str = "slate [--config FILE] [--no-usb] [--png OUT.png [--frames N] [--page N] [--tap X,Y]... [--tap-every FRAMES]] [--splash OUT.jpg] [--debug-touch] [--device-preview] [--mirror]";
+const HELP: &str = "slate [--config FILE] [--no-usb] [--png OUT.png [--frames N] [--page N] [--tap X,Y]... [--tap-every FRAMES]] [--splash OUT.jpg] [--debug-touch] [--device-preview] [--mirror] [--editor]";
 
 fn args() -> anyhow::Result<Args> {
     let mut a = Args {
@@ -51,6 +53,7 @@ fn args() -> anyhow::Result<Args> {
         debug_touch: false,
         device_preview: false,
         mirror: false,
+        editor: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -63,6 +66,7 @@ fn args() -> anyhow::Result<Args> {
             "--no-usb" => a.usb = false,
             "--debug-touch" => a.debug_touch = true,
             "--mirror" => a.mirror = true,
+            "--editor" => a.editor = true,
             "--device-preview" => a.device_preview = true,
             "--tap-every" => a.tap_every = val()?.parse::<u32>()?.max(1),
             "--splash" => a.splash = Some(val()?.into()),
@@ -167,7 +171,8 @@ fn main() -> anyhow::Result<()> {
     let path = a.config.clone().unwrap_or_else(config::default_path);
     let (mut watched, cfg) = config::Watched::load(Some(path))?;
     match &watched.path {
-        Some(p) => eprintln!("config: {}", p.display()),
+        Some(p) if p.exists() => eprintln!("config: {}", p.display()),
+        Some(p) => eprintln!("config: built-in default ({} doesn't exist yet)", p.display()),
         None => eprintln!("config: built-in default"),
     }
     if let Some(out) = &a.splash {
@@ -228,13 +233,16 @@ fn main() -> anyhow::Result<()> {
         .mirror
         .listen
         .clone()
-        .or_else(|| a.mirror.then(|| DEFAULT_MIRROR.to_owned()))
+        .or_else(|| (a.mirror || a.editor).then(|| DEFAULT_MIRROR.to_owned()))
         .filter(|_| a.png.is_none());
     let to_mirror: Arc<Slot<Arc<image::RgbaImage>>> = Arc::default();
+    let editor_path = watched.path.clone().unwrap_or_else(|| {
+        a.config.clone().unwrap_or_else(config::default_path)
+    });
     let mirror = match mirror_addr {
-        Some(addr) => match mirror::Mirror::start(&addr) {
+        Some(addr) => match mirror::Mirror::start(&addr, Some(editor::Editor::new(editor_path))) {
             Ok(m) => {
-                eprintln!("mirror: http://{}", m.addr);
+                eprintln!("mirror: http://{}  editor: http://{}/config", m.addr, m.addr);
                 spawn_mirror_encoder(to_mirror.clone(), m.clone());
                 Some(m)
             }

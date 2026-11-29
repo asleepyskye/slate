@@ -52,6 +52,8 @@ looks: `font`/`mono_font = "system"` resolve through fontconfig (`sans-serif` / 
 
 **mirror for presenting:** `slate --mirror` (or `[mirror] listen = "127.0.0.1:7373"`) serves the screen at http://127.0.0.1:7373, a page you can fullscreen or add to obs as a browser source. it's localhost-only by default, frames are only encoded while someone watches, and it works without the device (`--no-usb --mirror`).
 
+**config editor:** `slate --editor` (or any time the mirror is on) serves a web editor at http://127.0.0.1:7373/config with the live preview next to it: pages (hero / glances / dock or grid tiles), look (accent, background, fonts, rotation), integrations (cider, mixer, plugins) and a raw toml tab. edits are validated with the same parser the app uses before anything is written, comments in your file are kept, the previous version is saved as `config.toml.bak`, and the app hot-reloads. the cider token is never sent back to the browser. write requests are only accepted from the editor's own origin on localhost.
+
 **background:** `[background]` takes `color = "#rrggbb"`, `gradient = { from = "#…", to = "#…", angle = 160 }` or `image = "~/Pictures/wall.jpg"` (with `blur = true` and `dim = 0.3`). `art = true` layers the blurred album art on top on hero pages while music plays.
 
 cider extras (likes, library, up next) need cider's rpc token: settings → connectivity → manage external application access, then `[cider] token_file = "/path/to/token"`.

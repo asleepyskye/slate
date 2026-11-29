@@ -428,7 +428,13 @@ the presentation angle is how llms are hurting open source. these are the things
 
 - with nothing playing, the new home layout showed two clocks (the hero's fallback and the clock glance). this was only noticed because a mirror test frame happened to show it. no test asserted "no duplicate widgets", and none would have been written for it
 
-### 6.19 the other side, for honesty
+### 6.19 the editor: a write api that runs on your desktop
+
+- the config editor turned the mirror's local http server into one that can **write the config**, and config can contain `kind = "command"` entries that run shell commands when tapped. localhost-only isn't enough on its own: any website open in the same browser can POST to `127.0.0.1` (csrf), and dns rebinding can make a foreign page look same-origin
+- the guards (host header must be localhost, origin must match, writes must be `application/json` so browsers preflight them) were added because the model thought about it while writing the api, not because anything asked for them. the human's request was "localhost only, web is fine". nobody reviewing a vibe-coded feature would necessarily know to check for this
+- the editor's first version shipped a javascript syntax error (one missing parenthesis) that left the page blank. the rust tests all passed; only loading the page in a headless browser and reading the console showed it. the ui code has no tests at all
+
+### 6.20 the other side, for honesty
 
 things in this session that open source arguably benefits from:
 

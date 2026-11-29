@@ -448,8 +448,8 @@ fn mtime(p: &Path) -> Option<(SystemTime, PathBuf)> {
 
 impl Watched {
     pub fn load(path: Option<PathBuf>) -> anyhow::Result<(Self, Config)> {
-        match path.filter(|p| p.exists()) {
-            Some(p) => {
+        match path {
+            Some(p) if p.exists() => {
                 let cfg = Config::parse(&std::fs::read_to_string(&p)?)
                     .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
                 Ok((
@@ -460,9 +460,9 @@ impl Watched {
                     cfg,
                 ))
             }
-            None => Ok((
+            missing => Ok((
                 Self {
-                    path: None,
+                    path: missing,
                     stamp: None,
                 },
                 Config::parse(DEFAULT)?,
@@ -661,8 +661,14 @@ mod tests {
 
     #[test]
     fn falls_back_to_default_without_a_file() {
-        let (w, cfg) = Watched::load(Some("/does/not/exist.toml".into())).unwrap();
-        assert!(w.path.is_none());
+        let dir = std::env::temp_dir().join(format!("slate-cfg-late-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.toml");
+        let (mut w, cfg) = Watched::load(Some(p.clone())).unwrap();
         assert!(!cfg.pages.is_empty());
+        assert!(w.poll().is_none(), "still missing, nothing to reload");
+        std::fs::write(&p, DEFAULT.replace("fps = 30", "fps = 24")).unwrap();
+        assert_eq!(w.poll().expect("created later").unwrap().fps, 24);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>slate · config</title>
+<style>
+:root{--bg:#0c0c0e;--panel:#141417;--raised:#1c1c21;--line:#2a2a31;--text:#f4f2f1;--muted:#8d8b92;--accent:#ff7eb3;--warn:#ff5c5c;--ok:#7ee0a0}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 "Atkinson Hyperlegible Next","Atkinson Hyperlegible",system-ui,sans-serif}
+main{display:grid;grid-template-columns:minmax(380px,46%) 1fr;gap:24px;padding:24px;min-height:100vh}
+@media (max-width:900px){main{grid-template-columns:1fr}}
+.preview{position:sticky;top:24px;align-self:start}
+.preview img{width:100%;aspect-ratio:16/9;object-fit:contain;background:#000;border-radius:14px;border:1px solid var(--line)}
+.preview p{color:var(--muted);font-size:13px;margin:8px 2px}
+h1{font-size:22px;margin:0 0 4px}
+.top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:14px}
+#status{font-size:13px;color:var(--muted)}#status.err{color:var(--warn)}#status.ok{color:var(--ok)}
+.tabs{display:flex;gap:6px;margin-bottom:16px}
+.tabs button{background:none;border:1px solid var(--line);color:var(--muted);padding:7px 14px;border-radius:999px;cursor:pointer;font:inherit}
+.tabs button.on{background:var(--accent);border-color:var(--accent);color:#1a0b12;font-weight:600}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
+.card h3{margin:0 0 10px;font-size:15px;color:var(--muted);font-weight:600;display:flex;justify-content:space-between;align-items:center}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px;border-radius:10px;background:var(--raised);margin-bottom:8px}
+.row .grow{flex:1}
+label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted)}
+label.inline{flex-direction:row;align-items:center;gap:6px}
+input,select,textarea{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit;font-size:14px}
+input[type=color]{padding:0;width:42px;height:32px}
+input[type=number]{width:72px}
+textarea{width:100%;min-height:60vh;font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:13px}
+button.small{background:var(--raised);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:5px 9px;cursor:pointer;font:inherit;font-size:13px}
+button.small:hover{border-color:var(--accent)}
+button.add{background:none;border:1px dashed var(--line);color:var(--muted);border-radius:10px;padding:8px;width:100%;cursor:pointer;font:inherit}
+button.add:hover{color:var(--text);border-color:var(--accent)}
+.banner{background:#3a2a10;border:1px solid #6b4d1a;border-radius:12px;padding:10px 14px;margin-bottom:14px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
+</style>
+</head>
+<body>
+<main>
+  <section class="preview">
+    <img src="/stream.mjpg" alt="live preview">
+    <p>live preview of the deck. saved changes show up within a few seconds.</p>
+  </section>
+  <section>
+    <div class="top"><div><h1>slate</h1><div id="path" style="color:var(--muted);font-size:13px"></div></div><div id="status"></div></div>
+    <div id="banner"></div>
+    <div class="tabs" id="tabs"></div>
+    <div id="body"></div>
+  </section>
+</main>
+<script>
+let state = null, catalog = null, tab = "pages";
+const $ = (t, a = {}, ...kids) => {
+  const e = document.createElement(t);
+  for (const [k, v] of Object.entries(a)) {
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "checked" || k === "value" || k === "disabled") e[k] = v;
+    else e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null) e.append(k);
+  return e;
+};
+function status(msg, kind = "") { const s = document.getElementById("status"); s.textContent = msg; s.className = kind; }
+
+async function load() {
+  const r = await fetch("/api/config");
+  state = await r.json();
+  if (!catalog) catalog = await (await fetch("/api/catalog")).json();
+  render();
+}
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  return [r.ok, await r.json()];
+}
+async function ops(list) {
+  status("saving…");
+  const [ok, j] = await post("/api/ops", { ops: list });
+  if (ok) { state = j; status("saved ✓", "ok"); } else { status(j.error, "err"); }
+  render();
+}
+const set = (path, value) => ops([{ op: "set", path, value }]);
+
+const DEFAULTS = {
+  media: {}, clock: {}, stats: {}, volume: {}, mixer: {}, mic: {},
+  stat: { metric: "cpu" }, command: { label: "new", command: "echo hello" },
+  page: { label: "page", page: 0 }, plugin: { path: "counter.wasm" },
+};
+
+function itemEditor(item, path, opts = {}) {
+  const fields = catalog.kinds[item.kind] || [];
+  const update = (patch) => {
+    const next = { ...item, ...patch };
+    for (const k of Object.keys(next)) if (next[k] === "" || next[k] === undefined) delete next[k];
+    set(path, next);
+  };
+  const kind = $("select", { onchange: (e) => {
+      const k = e.target.value;
+      const next = { kind: k, ...DEFAULTS[k] };
+      if (item.icon) next.icon = item.icon;
+      if (item.accent) next.accent = item.accent;
+      if (item.at) { next.at = item.at; next.size = item.size; }
+      set(path, next);
+    } },
+    Object.keys(catalog.kinds).map((k) => $("option", { value: k, ...(k === item.kind ? { selected: "" } : {}) }, k)));
+  const inputs = fields.map((f) => {
+    const [name, type] = f.split(":");
+    const optional = type.endsWith("?"), t = type.replace("?", "");
+    const v = item[name];
+    if (t === "bool") return $("label", { class: "inline" }, $("input", { type: "checkbox", checked: !!v, onchange: (e) => update({ [name]: e.target.checked || undefined }) }), name);
+    if (t === "int") return $("label", {}, name, $("input", { type: "number", value: v ?? 0, onchange: (e) => update({ [name]: parseInt(e.target.value || "0", 10) }) }));
+    if (t === "metric") return $("label", {}, name, $("select", { onchange: (e) => update({ [name]: e.target.value }) },
+      catalog.metrics.map((m) => $("option", { value: m, ...(m === v ? { selected: "" } : {}) }, m))));
+    if (t === "list") return $("label", {}, name, $("input", { value: (v || []).join(", "), placeholder: optional ? "optional" : "", onchange: (e) => update({ [name]: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) }) }));
+    return $("label", { class: "grow" }, name, $("input", { value: v ?? "", placeholder: optional ? "optional" : "", onchange: (e) => update({ [name]: e.target.value }) }));
+  });
+  const extras = [];
+  if (opts.icon) extras.push($("label", {}, "icon", $("select", { onchange: (e) => update({ icon: e.target.value || undefined }) },
+    [$("option", { value: "" }, "default"), ...catalog.icons.map((i) => $("option", { value: i, ...(i === item.icon ? { selected: "" } : {}) }, i))])));
+  extras.push($("label", {}, "accent", $("span", { style: "display:flex;gap:6px;align-items:center" },
+    $("input", { type: "color", value: item.accent || (state.config.theme || {}).accent || "#ff7eb3", title: item.accent ? "custom accent" : "theme accent", onchange: (e) => update({ accent: e.target.value }) }),
+    item.accent ? $("button", { class: "small", onclick: () => update({ accent: undefined }) }, "reset") : null)));
+  if (opts.grid) {
+    const num = (label, arr, i) => $("label", {}, label, $("input", { type: "number", value: (item[arr] || [0, 0])[i], onchange: (e) => {
+      const a = [...(item[arr] || [arr === "size" ? 1 : 0, arr === "size" ? 1 : 0])]; a[i] = parseInt(e.target.value, 10); update({ [arr]: a }); } }));
+    extras.push(num("x", "at", 0), num("y", "at", 1), num("w", "size", 0), num("h", "size", 1));
+  }
+  const controls = [];
+  if (opts.list) {
+    const { list, index, len } = opts;
+    if (index > 0) controls.push($("button", { class: "small", title: "move up", onclick: () => ops([{ op: "move", path: list, from: index, to: index - 1 }]) }, "↑"));
+    if (index < len - 1) controls.push($("button", { class: "small", title: "move down", onclick: () => ops([{ op: "move", path: list, from: index, to: index + 1 }]) }, "↓"));
+    controls.push($("button", { class: "small", title: "remove", onclick: () => ops([{ op: "remove", path }]) }, "✕"));
+  }
+  return $("div", { class: "row" }, $("label", {}, "kind", kind), inputs, extras, $("span", { class: "grow" }), controls);
+}
+
+function listEditor(title, items, listPath, max, opts) {
+  const card = $("div", {}, $("h3", {}, `${title} (${items.length}${max ? "/" + max : ""})`));
+  items.forEach((it, i) => card.append(itemEditor(it, [...listPath, i], { ...opts, list: listPath, index: i, len: items.length })));
+  if (!max || items.length < max) card.append($("button", { class: "add", onclick: () => ops([{ op: "insert", path: listPath, index: items.length, value: { kind: "clock" } }]) }, `+ add ${title.replace(/s$/, "")}`));
+  return card;
+}
+
+function pagesTab() {
+  const pages = state.config.pages || [];
+  const out = pages.map((p, i) => {
+    const card = $("div", { class: "card" },
+      $("h3", {}, $("span", {}, `page ${i}`), $("span", { style: "display:flex;gap:6px" },
+        i > 0 ? $("button", { class: "small", onclick: () => ops([{ op: "move", path: ["pages"], from: i, to: i - 1 }]) }, "↑") : null,
+        i < pages.length - 1 ? $("button", { class: "small", onclick: () => ops([{ op: "move", path: ["pages"], from: i, to: i + 1 }]) }, "↓") : null,
+        pages.length > 1 ? $("button", { class: "small", onclick: () => confirm(`remove page "${p.name}"?`) && ops([{ op: "remove", path: ["pages", i] }]) }, "remove") : null)),
+      $("div", { class: "row" },
+        $("label", { class: "grow" }, "name", $("input", { value: p.name, onchange: (e) => set(["pages", i, "name"], e.target.value) })),
+        $("label", {}, "layout", $("select", { onchange: (e) => {
+            const l = e.target.value;
+            if (l === "hero") ops([{ op: "set", path: ["pages", i], value: { name: p.name, layout: "hero", hero: { kind: "media" }, glances: [{ kind: "clock" }], dock: [] } }]);
+            else ops([{ op: "set", path: ["pages", i], value: { name: p.name, layout: "grid", tiles: [{ kind: "clock", at: [0, 0] }] } }]);
+          } }, ["hero", "grid"].map((l) => $("option", { value: l, ...((p.layout || "grid") === l ? { selected: "" } : {}) }, l))))));
+    if ((p.layout || "grid") === "hero") {
+      card.append($("h3", {}, "hero"), itemEditor(p.hero || { kind: "media" }, ["pages", i, "hero"]));
+      card.append(listEditor("glances", p.glances || [], ["pages", i, "glances"], 5, {}));
+      card.append(listEditor("dock items", p.dock || [], ["pages", i, "dock"], 6, { icon: true }));
+    } else {
+      card.append(listEditor("tiles", p.tiles || [], ["pages", i, "tiles"], 0, { grid: true }));
+    }
+    return card;
+  });
+  out.push($("button", { class: "add", onclick: () => ops([{ op: "insert", path: ["pages"], index: pages.length, value: { name: `page ${pages.length + 1}`, layout: "hero", hero: { kind: "clock" } } }]) }, "+ add page"));
+  return out;
+}
+
+function lookTab() {
+  const c = state.config, theme = c.theme || {}, bg = c.background || {};
+  const mode = bg.image ? "image" : bg.gradient ? "gradient" : bg.color ? "color" : "none";
+  const setBg = (patch) => {
+    const next = { ...bg, ...patch };
+    for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
+    set(["background"], next);
+  };
+  const fonts = $("datalist", { id: "fonts" }, ["system", ...catalog.fonts].map((f) => $("option", { value: f })));
+  const bgFields = [];
+  if (mode === "color") bgFields.push($("label", {}, "colour", $("input", { type: "color", value: bg.color, onchange: (e) => setBg({ color: e.target.value }) })));
+  if (mode === "gradient") {
+    const g = bg.gradient;
+    bgFields.push(
+      $("label", {}, "from", $("input", { type: "color", value: g.from, onchange: (e) => setBg({ gradient: { ...g, from: e.target.value } }) })),
+      $("label", {}, "to", $("input", { type: "color", value: g.to, onchange: (e) => setBg({ gradient: { ...g, to: e.target.value } }) })),
+      $("label", {}, "angle", $("input", { type: "number", value: g.angle ?? 160, onchange: (e) => setBg({ gradient: { ...g, angle: parseFloat(e.target.value) } }) })));
+  }
+  if (mode === "image") bgFields.push(
+    $("label", { class: "grow" }, "image path", $("input", { value: bg.image, onchange: (e) => setBg({ image: e.target.value }) })),
+    $("label", { class: "inline" }, $("input", { type: "checkbox", checked: !!bg.blur, onchange: (e) => setBg({ blur: e.target.checked }) }), "blur"));
+  return [
+    $("div", { class: "card" }, $("h3", {}, "colours"),
+      $("div", { class: "row" },
+        $("label", {}, "accent", $("input", { type: "color", value: theme.accent || "#ff7eb3", onchange: (e) => set(["theme", "accent"], e.target.value) })),
+        $("label", {}, "music accent", $("select", { onchange: (e) => set(["theme", "media_accent"], e.target.value) },
+          ["art", "theme"].map((m) => $("option", { value: m, ...((theme.media_accent || "art") === m ? { selected: "" } : {}) }, m === "art" ? "from album art" : "theme accent")))))),
+    $("div", { class: "card" }, $("h3", {}, "background"),
+      $("div", { class: "row" },
+        $("label", {}, "type", $("select", { onchange: (e) => {
+            const m = e.target.value;
+            const base = { dim: bg.dim, art: bg.art, blur: bg.blur };
+            if (m === "none") setBg({ color: undefined, gradient: undefined, image: undefined });
+            if (m === "color") set(["background"], { ...base, color: "#0c0c0e" });
+            if (m === "gradient") set(["background"], { ...base, gradient: { from: "#3a1550", to: "#0b0b10", angle: 150 } });
+            if (m === "image") set(["background"], { ...base, image: "~/Pictures/wallpaper.jpg" });
+          } }, ["none", "color", "gradient", "image"].map((m) => $("option", { value: m, ...(m === mode ? { selected: "" } : {}) }, m)))),
+        bgFields,
+        $("label", {}, "dim", $("input", { type: "number", min: 0, max: 1, step: 0.05, value: bg.dim ?? 0.3, onchange: (e) => setBg({ dim: parseFloat(e.target.value) }) })),
+        $("label", { class: "inline" }, $("input", { type: "checkbox", checked: bg.art ?? true, onchange: (e) => setBg({ art: e.target.checked }) }), "album art on top"))),
+    $("div", { class: "card" }, $("h3", {}, "text + display"), fonts,
+      $("div", { class: "grid2" },
+        $("label", {}, "font", $("input", { list: "fonts", value: c.font || "system", onchange: (e) => set(["font"], e.target.value) })),
+        $("label", {}, "number font", $("input", { list: "fonts", value: c.mono_font || "system", onchange: (e) => set(["mono_font"], e.target.value) })),
+        $("label", {}, "rotation", $("select", { onchange: (e) => set(["rotation"], parseInt(e.target.value, 10)) },
+          catalog.rotations.map((r) => $("option", { value: r, ...((c.rotation ?? 270) === r ? { selected: "" } : {}) }, `${r}°`)))),
+        $("label", {}, "idle fps", $("input", { type: "number", min: 1, max: 60, value: c.fps ?? 30, onchange: (e) => set(["fps"], parseInt(e.target.value, 10)) })),
+        $("label", {}, "jpeg quality", $("input", { type: "number", min: 30, max: 100, value: c.quality ?? 90, onchange: (e) => set(["quality"], parseInt(e.target.value, 10)) })))),
+  ];
+}
+
+function integrationsTab() {
+  const c = state.config, cider = c.cider || {}, mixer = c.mixer || {};
+  return [
+    $("div", { class: "card" }, $("h3", {}, "cider"),
+      $("div", { class: "grid2" },
+        $("label", {}, "url", $("input", { value: cider.url || "", placeholder: "http://localhost:10767", onchange: (e) => set(["cider", "url"], e.target.value || null) })),
+        $("label", {}, "storefront", $("input", { value: cider.storefront || "", placeholder: "us", onchange: (e) => set(["cider", "storefront"], e.target.value || null) })),
+        $("label", {}, "token file", $("input", { value: cider.token_file || "", placeholder: "~/.config/slate/cider-token", onchange: (e) => set(["cider", "token_file"], e.target.value || null) })),
+        $("label", {}, "token" + (cider.token ? " (set, hidden)" : ""), $("input", { type: "password", placeholder: cider.token ? "leave empty to keep" : "paste token", onchange: (e) => e.target.value && set(["cider", "token"], e.target.value) })))),
+    $("div", { class: "card" }, $("h3", {}, "mixer"),
+      $("div", { class: "row" }, $("label", { class: "grow" }, "hide these apps (comma separated)",
+        $("input", { value: (mixer.hide || []).join(", "), onchange: (e) => set(["mixer", "hide"], e.target.value.split(",").map((s) => s.trim()).filter(Boolean)) })))),
+    $("div", { class: "card" }, $("h3", {}, "plugins"),
+      $("div", { class: "row" }, $("label", { class: "grow" }, "plugins directory",
+        $("input", { value: c.plugins_dir || "", onchange: (e) => set(["plugins_dir"], e.target.value || null) }))),
+      $("p", { style: "color:var(--muted);font-size:13px;margin:6px 4px 0" }, "plugins only get network access when their tile has allow = [\"http\"]. check what a plugin does before allowing it.")),
+  ];
+}
+
+function rawTab() {
+  const ta = $("textarea", { spellcheck: "false" }); ta.value = state.text;
+  const msg = $("span", { style: "color:var(--muted);font-size:13px" }, "the cider token shows as dots and is kept unless you replace them.");
+  return [ta, $("div", { style: "display:flex;gap:8px;align-items:center;margin-top:10px" },
+    $("button", { class: "small", onclick: async () => {
+      const [, j] = await post("/api/validate", { text: ta.value });
+      msg.textContent = j.ok ? "valid ✓" : j.error; msg.style.color = j.ok ? "var(--ok)" : "var(--warn)";
+    } }, "validate"),
+    $("button", { class: "small", onclick: async () => {
+      status("saving…");
+      const [ok, j] = await post("/api/raw", { text: ta.value });
+      if (ok) { state = j; status("saved ✓", "ok"); render(); } else { status(j.error, "err"); }
+    } }, "save"), msg)];
+}
+
+function render() {
+  document.getElementById("path").textContent = state.path + (state.exists ? "" : " (will be created on first save)");
+  document.getElementById("banner").replaceChildren(...(state.writable ? [] : [$("div", { class: "banner" }, "this config file is read-only (managed by nix?). changes can't be saved from here.")]));
+  const tabs = ["pages", "look", "integrations", "raw"];
+  document.getElementById("tabs").replaceChildren(...tabs.map((t) => $("button", { class: t === tab ? "on" : "", onclick: () => { tab = t; render(); } }, t)));
+  const body = { pages: pagesTab, look: lookTab, integrations: integrationsTab, raw: rawTab }[tab]();
+  document.getElementById("body").replaceChildren(...[body].flat());
+}
+
+load().catch((e) => status(String(e), "err"));
+</script>
+</body>
+</html>
