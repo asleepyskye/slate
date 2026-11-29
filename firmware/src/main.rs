@@ -15,6 +15,8 @@ mod decoder;
 mod display;
 mod usb;
 
+esp_idf_svc::sys::esp_app_desc!{}
+
 fn main() -> Result<(), EspError> {
     sys::link_patches();
     esp_idf_svc::log::EspLogger::initialize_default();

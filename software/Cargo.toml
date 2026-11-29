@@ -3,6 +3,10 @@ name = "software"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "slate"
+path = "src/main.rs"
+
 [dependencies]
 lib = { workspace = true }
 media = { path = "../widgets/media" }
