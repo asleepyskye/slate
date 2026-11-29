@@ -16,9 +16,11 @@ pub struct Config {
     pub quality: u8,
     pub rotation: Rotation,
     pub font: String,
+    pub mono_font: String,
     pub grid: Grid,
     pub theme: Theme,
     pub cider: Cider,
+    pub mixer: MixerConfig,
     pub plugins_dir: Option<PathBuf>,
     pub pages: Vec<Page>,
 }
@@ -31,10 +33,12 @@ impl Default for Config {
             fps: 30,
             quality: 80,
             rotation: Rotation::R270,
-            font: "sans-serif".into(),
+            font: "system".into(),
+            mono_font: "system".into(),
             grid: Grid::default(),
             theme: Theme::default(),
             cider: Cider::default(),
+            mixer: MixerConfig::default(),
             plugins_dir: None,
             pages: Vec::new(),
         }
@@ -53,10 +57,10 @@ pub struct Grid {
 impl Default for Grid {
     fn default() -> Self {
         Self {
-            cols: 5,
-            rows: 3,
-            gap: 14.0,
-            padding: 18.0,
+            cols: 4,
+            rows: 2,
+            gap: 16.0,
+            padding: 20.0,
         }
     }
 }
@@ -71,24 +75,60 @@ pub struct Theme {
     pub muted: String,
     pub accent: String,
     pub warn: String,
+    pub media_accent: MediaAccent,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaAccent {
+    #[default]
+    Art,
+    Theme,
 }
 
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            background: "#11111b".into(),
-            tile: "#1e1e2e".into(),
-            tile_active: "#313244".into(),
-            text: "#cdd6f4".into(),
-            muted: "#7f849c".into(),
-            accent: "#cba6f7".into(),
-            warn: "#f38ba8".into(),
+            background: "#0c0c0e".into(),
+            tile: "#17171a".into(),
+            tile_active: "#25252a".into(),
+            text: "#f4f2f1".into(),
+            muted: "#8d8b92".into(),
+            accent: "#ff7eb3".into(),
+            warn: "#ff5c5c".into(),
+            media_accent: MediaAccent::Art,
         }
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MixerConfig {
+    pub hide: Vec<String>,
+}
+
+pub fn resolve_font(name: &str, generic: &str) -> String {
+    if name != "system" {
+        return name.to_owned();
+    }
+    std::process::Command::new("fc-match")
+        .args(["-f", "%{family[0]}", generic])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| generic.to_owned())
+}
+
 pub fn hex(s: &str) -> u32 {
-    u32::from_str_radix(s.trim_start_matches('#'), 16).unwrap_or(0xff00ff)
+    parse_hex(s).unwrap_or(0xff00ff)
+}
+
+pub fn parse_hex(s: &str) -> Option<u32> {
+    let h = s.strip_prefix('#')?;
+    (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten()
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -133,6 +173,8 @@ pub struct TileConfig {
     pub at: [u32; 2],
     #[serde(default = "one")]
     pub size: [u32; 2],
+    #[serde(default)]
+    pub accent: Option<String>,
     #[serde(flatten)]
     pub kind: TileKind,
 }
@@ -193,6 +235,18 @@ impl Config {
         anyhow::ensure!(!self.pages.is_empty(), "config has no pages");
         anyhow::ensure!(self.fps > 0 && self.fps <= 60, "fps must be 1..=60");
         anyhow::ensure!(self.grid.cols > 0 && self.grid.rows > 0, "grid needs cols and rows");
+        let t = &self.theme;
+        for (name, c) in [
+            ("background", &t.background),
+            ("tile", &t.tile),
+            ("tile_active", &t.tile_active),
+            ("text", &t.text),
+            ("muted", &t.muted),
+            ("accent", &t.accent),
+            ("warn", &t.warn),
+        ] {
+            anyhow::ensure!(parse_hex(c).is_some(), "theme.{name} must look like #rrggbb, got {c:?}");
+        }
         for (pi, page) in self.pages.iter().enumerate() {
             let mut used = vec![false; (self.grid.cols * self.grid.rows) as usize];
             for t in &page.tiles {
@@ -217,6 +271,13 @@ impl Config {
                         );
                         used[i] = true;
                     }
+                }
+                if let Some(a) = &t.accent {
+                    anyhow::ensure!(
+                        parse_hex(a).is_some(),
+                        "page {:?}: tile accent must look like #rrggbb, got {a:?}",
+                        page.name
+                    );
                 }
                 if let TileKind::Page { page: target, .. } = t.kind {
                     anyhow::ensure!(
@@ -325,6 +386,31 @@ mod tests {
             tiles = [{ kind = "page", label = "x", page = 3, at = [0, 0] }]
         "#;
         assert!(Config::parse(bad_page).is_err());
+    }
+
+    #[test]
+    fn colours_and_fonts() {
+        assert_eq!(parse_hex("#ff7eb3"), Some(0xff7eb3));
+        assert_eq!(parse_hex("ff7eb3"), None);
+        assert_eq!(parse_hex("#fff"), None);
+        let bad_accent = r##"
+            [theme]
+            accent = "pink"
+            [[pages]]
+            name = "a"
+        "##;
+        assert!(Config::parse(bad_accent).unwrap_err().to_string().contains("theme.accent"));
+        let tile_accent = r##"
+            [[pages]]
+            name = "a"
+            tiles = [{ kind = "clock", at = [0, 0], accent = "#00ff00" }]
+        "##;
+        assert_eq!(
+            Config::parse(tile_accent).unwrap().pages[0].tiles[0].accent.as_deref(),
+            Some("#00ff00")
+        );
+        assert_eq!(resolve_font("Comic Sans", "sans-serif"), "Comic Sans");
+        assert!(!resolve_font("system", "sans-serif").is_empty());
     }
 
     #[test]

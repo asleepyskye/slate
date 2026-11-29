@@ -1,5 +1,6 @@
 #![feature(write_all_vectored)]
 
+mod assets;
 mod config;
 mod deck;
 mod frame;
@@ -28,9 +29,10 @@ struct Args {
     usb: bool,
     taps: Vec<P>,
     splash: Option<PathBuf>,
+    debug_touch: bool,
 }
 
-const HELP: &str = "slate [--config FILE] [--no-usb] [--png OUT.png [--frames N] [--page N] [--tap X,Y]...] [--splash OUT.jpg]";
+const HELP: &str = "slate [--config FILE] [--no-usb] [--png OUT.png [--frames N] [--page N] [--tap X,Y]...] [--splash OUT.jpg] [--debug-touch]";
 
 fn args() -> anyhow::Result<Args> {
     let mut a = Args {
@@ -41,6 +43,7 @@ fn args() -> anyhow::Result<Args> {
         usb: true,
         taps: Vec::new(),
         splash: None,
+        debug_touch: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -51,6 +54,7 @@ fn args() -> anyhow::Result<Args> {
             "--frames" => a.frames = val()?.parse()?,
             "--page" => a.page = Some(val()?.parse()?),
             "--no-usb" => a.usb = false,
+            "--debug-touch" => a.debug_touch = true,
             "--splash" => a.splash = Some(val()?.into()),
             "--tap" => {
                 let v = val()?;
@@ -122,8 +126,11 @@ fn main() -> anyhow::Result<()> {
     let services = services::Services::start(&cfg)?;
     let plugins = plugins::Plugins::default();
 
-    let text = Arc::new(gpui_wgpu::CosmicTextSystem::new(&cfg.font));
-    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(()), || {
+    let text = Arc::new(gpui_wgpu::CosmicTextSystem::new(&config::resolve_font(
+        &cfg.font,
+        "sans-serif",
+    )));
+    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(assets::Assets), || {
         Ok(Some(Box::new(gpui_wgpu::WgpuHeadlessRenderer::new()?)
             as Box<dyn gpui::PlatformHeadlessRenderer>))
     });
@@ -184,7 +191,14 @@ fn main() -> anyhow::Result<()> {
 
         let mut gestures = Vec::new();
         while let Ok(t) = touch_rx.try_recv() {
-            gestures.extend(recognizer.touch(native_to_logical(&cfg, &t), start));
+            let logical = native_to_logical(&cfg, &t);
+            if a.debug_touch {
+                eprintln!(
+                    "touch: count {} native ({}, {}) -> logical {:?}",
+                    t.count, t.points[0].x, t.points[0].y, logical
+                );
+            }
+            gestures.extend(recognizer.touch(logical, start));
         }
         if frame_no >= 1 {
             if tap_down {
@@ -196,6 +210,11 @@ fn main() -> anyhow::Result<()> {
             }
         }
         gestures.extend(recognizer.tick(start));
+        if a.debug_touch {
+            for g in &gestures {
+                eprintln!("gesture: {g:?}");
+            }
+        }
 
         let had_input = !gestures.is_empty();
         let dirty = cx.update(|app| {

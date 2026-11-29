@@ -44,7 +44,9 @@ the second form renders to a png instead of the device. `--tap x,y` (repeatable)
 
 config lives at `~/.config/slate/config.toml` (or `--config FILE`) and hot-reloads. with no file, `software/default-config.toml` is used, which is also the reference for the format: grid size, theme, rotation, cider settings, and pages of tiles (`clock`, `command`, `page`, `media`, `stat`, `stats`, `mic`, `volume`, `mixer`, `plugin`).
 
-gestures: tap, long-press, drag, and horizontal swipes to change pages. on the media tile, long-press switches player and swiping changes track.
+tiles on the grid are previews. tapping one opens it fullscreen (media, mixer, system, clock, plugins), and the round back button or a pull-down from the top edge closes it. command, page and mic tiles act directly on tap. swiping left/right anywhere on the grid changes page. in fullscreen media: swipe to skip, drag the progress bar to seek, long-press to switch player. in the fullscreen mixer: drag a slider, tap its label to mute, tap the output pill to switch device.
+
+looks: `font`/`mono_font = "system"` resolve through fontconfig (`sans-serif` / `monospace`). `[theme] accent` sets the accent (default `#ff7eb3`), any tile can override it with `accent = "#rrggbb"`, and `media_accent = "art"` takes the media views' accent from the album art. `[mixer] hide = ["app"]` hides apps from the mixer; streams also only show up after they've existed for 1.5s, so ui sounds don't flash in and out.
 
 cider extras (likes, library, up next) need cider's rpc token: settings → connectivity → manage external application access, then `[cider] token_file = "/path/to/token"`.
 

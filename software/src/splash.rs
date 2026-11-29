@@ -71,9 +71,9 @@ pub fn render(cfg: &Config, out: &Path) -> anyhow::Result<()> {
         text: hex(&t.text),
         muted: hex(&t.muted),
         accent: hex(&t.accent),
-        font: cfg.font.clone().into(),
+        font: crate::config::resolve_font(&cfg.font, "sans-serif").into(),
     };
-    let text = Arc::new(gpui_wgpu::CosmicTextSystem::new(&cfg.font));
+    let text = Arc::new(gpui_wgpu::CosmicTextSystem::new(&view.font));
     let mut cx = HeadlessAppContext::with_platform(text, Arc::new(()), || {
         Ok(Some(Box::new(gpui_wgpu::WgpuHeadlessRenderer::new()?)
             as Box<dyn gpui::PlatformHeadlessRenderer>))
