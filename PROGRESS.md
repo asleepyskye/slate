@@ -6,7 +6,8 @@ running log so work can be picked back up. newest at the bottom of each section.
 
 1. `git log --oneline`: every step is its own commit
 2. check the **next up** list below
-3. dev shell: `nix develop --impure` (or direnv). host crates build from the repo root, firmware from `firmware/`
+3. dev shells: `nix develop --impure` for the host (root workspace), `nix develop --impure .#firmware` for `firmware/`. they use different nightlies on purpose
+4. preview without the device: `cargo run -p software -- --no-usb --png out.png --frames 60 [--page N] [--tap X,Y]`
 
 ## status
 
@@ -21,11 +22,16 @@ running log so work can be picked back up. newest at the bottom of each section.
 - [ ] 5b sysstats: nvidia via nvml (feature-gated), skipped since sylveon is amd
 - [x] 5c audio: done (`widgets/audio`): `pw-dump --monitor` reader (auto-restarts), graph → mixer model, `wpctl` runner (serialised), 50ms volume coalescing, optimistic overrides that expire, `watch` example. 4 graph tests on a real capture + 2 runtime tests with fake binaries. live read-only run matches `wpctl status`
 - [x] DESIGN.md: decisions, verification table, usage stats, case study (this project only, no outside examples, per request)
-- [ ] phase 1 firmware fixes (can't be hardware-tested from here, compile-check only)
+- [x] phase 1 firmware fixes: compile-checked on esp-idf 5.5.2, **not hardware-tested**
+- [x] phase 2 host transport: usb link with reconnect + latest-frame slot, touch reader, `lib::stream::Parser`, rotate + baseline jpeg encode
+- [x] phase 3 gpui spike: headless wgpu works on sylveon (radv), ~2.8ms render + ~6.5ms encode per frame in release
+- [x] phase 4 deck: toml config with validation + hot reload, grid layout, pages, gestures (tap / long-press / drag / swipe), tiles: clock, command, page, media, stat, stats, mic, volume, mixer
+- [ ] phase 6 wasm plugins
+- [ ] phase 7 packaging (flake package, home-manager module, udev rule)
 
 ## next up
 
-phase 1 firmware fixes (compile-check only).
+phase 6 wasm plugins, then phase 7 packaging.
 
 ## log
 
@@ -49,3 +55,8 @@ phase 1 firmware fixes (compile-check only).
   - `pw-dump --monitor` re-prints the whole object on every change; removals are `{"id": N, "info": null}`; the `default` metadata is merged by key (null value = unset)
   - fixtures come from a real capture on sylveon while `pw-play` played 2s of silence at volume 0 (the only thing that touched the real audio graph); the mute + default-switch batches are hand-edited copies of real objects
   - stream → sink routing isn't tracked yet (would need links or `target.object`)
+- 2026-11-29: esp-idf: v6.1 needs a newer idf-component-manager than esp-dev ships (and 3.x needs esp-pylib, not in nixpkgs); pinned v5.5.2 instead, firmware builds clean on it
+- 2026-11-29: toolchains: zed's gpui needs rust 1.100 apis, but nightly 1.102's std breaks for the espidf target; host and firmware now have separate toolchain files and dev shells
+- 2026-11-29: host nixpkgs bumped because binaries built against glibc 2.42 can't load sylveon's mesa vulkan drivers (need 2.44). firmware keeps the september nixpkgs via `nixpkgs-esp`
+- 2026-11-29: gpui headless = `HeadlessAppContext` (test-support feature) + `WgpuHeadlessRenderer`, driven by `advance_clock` + `run_until_parked` each frame, then `window.draw(cx).clear(cx)` + `render_to_image()`. forgetting `.clear(cx)` leaks the element arena every frame
+- 2026-11-29: esp-idf-sys doesn't rebuild when `firmware/shim/*` changes: run `cargo clean -p esp-idf-sys` after editing the shim

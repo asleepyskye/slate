@@ -10,3 +10,6 @@ members = [
 
 [workspace.dependencies]
 lib = { path = "./lib" }
+
+[patch.crates-io]
+async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }

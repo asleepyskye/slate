@@ -5,8 +5,16 @@ edition = "2024"
 
 [dependencies]
 lib = { workspace = true }
-iced = {version = "0.14.0", features = ["tokio", "image", "debug", "advanced"]}
-iced_runtime = "0.14"
+media = { path = "../widgets/media" }
+sysstats = { path = "../widgets/sysstats" }
+audio = { path = "../widgets/audio" }
+gpui = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0cf0d173f29afc19998b029855ba298326", features = ["test-support"] }
+gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0cf0d173f29afc19998b029855ba298326", features = ["test-support"] }
 nusb = "0.2.7"
 anyhow = "1.0.104"
 tokio = {version = "1.53.1", features = ["full"]}
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+jpeg-encoder = "0.7.1"
+toml = "1.2.3"
+chrono = "0.4.45"
+serde = { version = "1.0.229", features = ["derive"] }

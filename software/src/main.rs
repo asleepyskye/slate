@@ -1,51 +1,267 @@
 #![feature(write_all_vectored)]
 
-use iced::{Center, Font, Pixels};
-use iced::widget::{Column, button, column, text};
-
+mod config;
+mod deck;
+mod frame;
+mod plugins;
+mod services;
+mod touch;
 mod usb;
 
-#[tokio::main]
-pub async fn main() -> iced::Result {
-    iced::application(Slate::default, Slate::update, Slate::view)
-        .window(iced::window::Settings {
-            size: (1280, 720).into(),
-            resizable: false,
-            ..Default::default()
-        })
-        .run()
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use gpui::{AnyWindowHandle, AppContext, HeadlessAppContext, px, size};
+
+use crate::frame::Rotation;
+use crate::touch::{P, Recognizer, Tuning};
+use crate::usb::Slot;
+
+struct Args {
+    config: Option<PathBuf>,
+    png: Option<PathBuf>,
+    frames: u32,
+    page: Option<usize>,
+    usb: bool,
+    taps: Vec<P>,
 }
 
-#[derive(Default)]
-struct Slate {
-    value: i64,
-}
+const HELP: &str = "slate [--config FILE] [--no-usb] [--png OUT.png [--frames N] [--page N] [--tap X,Y]...]";
 
-#[derive(Debug, Clone, Copy)]
-enum Message {
-    Increment,
-    Decrement,
-}
-
-impl Slate {
-    fn update(&mut self, message: Message) {
-        match message {
-            Message::Increment => {
-                self.value += 1;
+fn args() -> anyhow::Result<Args> {
+    let mut a = Args {
+        config: None,
+        png: None,
+        frames: 3,
+        page: None,
+        usb: true,
+        taps: Vec::new(),
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        let mut val = || it.next().ok_or_else(|| anyhow::anyhow!("{arg} needs a value\n{HELP}"));
+        match arg.as_str() {
+            "--config" => a.config = Some(val()?.into()),
+            "--png" => a.png = Some(val()?.into()),
+            "--frames" => a.frames = val()?.parse()?,
+            "--page" => a.page = Some(val()?.parse()?),
+            "--no-usb" => a.usb = false,
+            "--tap" => {
+                let v = val()?;
+                let (x, y) = v
+                    .split_once(',')
+                    .ok_or_else(|| anyhow::anyhow!("--tap wants X,Y"))?;
+                a.taps.push(P::new(x.trim().parse()?, y.trim().parse()?));
             }
-            Message::Decrement => {
-                self.value -= 1;
+            "-h" | "--help" => {
+                println!("{HELP}");
+                std::process::exit(0);
             }
+            other => anyhow::bail!("unknown argument {other}\n{HELP}"),
         }
     }
+    Ok(a)
+}
 
-    fn view(&self) -> Column<'_, Message> {
-        column![
-            button("Increment").on_press(Message::Increment),
-            text(self.value).size(50),
-            button("Decrement").on_press(Message::Decrement)
-        ]
-        .padding(20)
-        .align_x(Center)
+fn native_to_logical(cfg: &config::Config, t: &lib::protocol::TouchInput) -> Option<P> {
+    if t.count == 0 {
+        return None;
+    }
+    let (ow, oh) = cfg.rotation.output_size(cfg.width, cfg.height);
+    let x = (t.points[0].x as u32).min(ow - 1);
+    let y = (t.points[0].y as u32).min(oh - 1);
+    let (lx, ly) = cfg.rotation.inverse(cfg.width, cfg.height, x, y);
+    Some(P::new(lx as f32, ly as f32))
+}
+
+fn spawn_encoder(
+    input: Arc<Slot<(image::RgbaImage, Rotation, u8)>>,
+    output: Arc<Slot<Vec<u8>>>,
+    stats: mpsc::Sender<Duration>,
+) {
+    std::thread::Builder::new()
+        .name("encoder".into())
+        .spawn(move || {
+            loop {
+                let Some((img, rot, q)) = input.take_timeout(Duration::from_secs(1)) else {
+                    continue;
+                };
+                let start = Instant::now();
+                let (rgb, w, h) = frame::rotate_to_rgb(img.as_raw(), img.width(), img.height(), rot);
+                match frame::encode_jpeg(&rgb, w, h, q) {
+                    Ok(jpeg) => {
+                        output.put(jpeg);
+                        let _ = stats.send(start.elapsed());
+                    }
+                    Err(e) => eprintln!("encoder: {e}"),
+                }
+            }
+        })
+        .expect("spawn encoder");
+}
+
+fn main() -> anyhow::Result<()> {
+    let a = args()?;
+    let path = a.config.clone().unwrap_or_else(config::default_path);
+    let (mut watched, cfg) = config::Watched::load(Some(path))?;
+    match &watched.path {
+        Some(p) => eprintln!("config: {}", p.display()),
+        None => eprintln!("config: built-in default"),
+    }
+    let mut cfg = Arc::new(cfg);
+
+    let services = services::Services::start(&cfg)?;
+    let plugins = plugins::Plugins::default();
+
+    let text = Arc::new(gpui_wgpu::CosmicTextSystem::new(&cfg.font));
+    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(()), || {
+        Ok(Some(Box::new(gpui_wgpu::WgpuHeadlessRenderer::new()?)
+            as Box<dyn gpui::PlatformHeadlessRenderer>))
+    });
+    let deck_cfg = cfg.clone();
+    let window = cx.open_window(
+        size(px(cfg.width as f32), px(cfg.height as f32)),
+        move |_, cx| cx.new(|_| deck::Deck::new(deck_cfg, services, plugins)),
+    )?;
+    let any: AnyWindowHandle = window.into();
+    cx.simulate_window_scale_factor_change(any, 1.0);
+    if let Some(p) = a.page {
+        cx.update(|app| window.update(app, |d, _, _| d.set_page(p)))?;
+    }
+
+    let (touch_tx, touch_rx) = mpsc::channel();
+    let link = a
+        .usb
+        .then(|| a.png.is_none())
+        .filter(|&b| b)
+        .map(|_| usb::spawn(touch_tx));
+    let to_encode: Arc<Slot<(image::RgbaImage, Rotation, u8)>> = Arc::default();
+    let (enc_tx, enc_rx) = mpsc::channel();
+    if let Some(link) = &link {
+        spawn_encoder(to_encode.clone(), link.frames.clone(), enc_tx);
+    }
+
+    let mut recognizer = Recognizer::new(Tuning::default());
+    let mut last_tick = Instant::now();
+    let mut last_raw: Option<Vec<u8>> = None;
+    let mut last_sent = Instant::now();
+    let mut frame_no: u32 = 0;
+    let mut window_start = Instant::now();
+    let mut drawn = 0u32;
+    let mut render_time = Duration::ZERO;
+    let mut pending_taps = a.taps.clone().into_iter();
+    let mut tap_down = false;
+
+    loop {
+        let start = Instant::now();
+        let frame_dt = Duration::from_secs_f64(1.0 / cfg.fps as f64);
+
+        if frame_no % cfg.fps.max(1) == 0
+            && let Some(r) = watched.poll()
+        {
+            match r {
+                Ok(new) => {
+                    eprintln!("config: reloaded");
+                    cfg = Arc::new(new);
+                    let c = cfg.clone();
+                    cx.update(|app| window.update(app, |d, _, cx| {
+                        d.reconfigure(c);
+                        cx.notify();
+                    }))?;
+                }
+                Err(e) => eprintln!("config: not reloaded: {e}"),
+            }
+        }
+
+        let mut gestures = Vec::new();
+        while let Ok(t) = touch_rx.try_recv() {
+            gestures.extend(recognizer.touch(native_to_logical(&cfg, &t), start));
+        }
+        if frame_no >= 1 {
+            if tap_down {
+                gestures.extend(recognizer.touch(None, start));
+                tap_down = false;
+            } else if let Some(p) = pending_taps.next() {
+                gestures.extend(recognizer.touch(Some(p), start));
+                tap_down = true;
+            }
+        }
+        gestures.extend(recognizer.tick(start));
+
+        let had_input = !gestures.is_empty();
+        let dirty = cx.update(|app| {
+            window.update(app, |d, _, cx| {
+                for g in gestures {
+                    d.gesture(g);
+                }
+                let changed = d.poll() || had_input;
+                if changed {
+                    cx.notify();
+                }
+                changed
+            })
+        })?;
+
+        cx.advance_clock(start - last_tick);
+        last_tick = start;
+        cx.run_until_parked();
+
+        if dirty || frame_no == 0 {
+            let t = Instant::now();
+            let img = cx.update_window(any, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.render_to_image()
+            })??;
+            render_time += t.elapsed();
+            drawn += 1;
+            let changed = last_raw.as_deref() != Some(img.as_raw().as_slice());
+            if changed {
+                last_raw = Some(img.as_raw().clone());
+                if link.is_some() {
+                    to_encode.put((img, cfg.rotation, cfg.quality));
+                    last_sent = start;
+                }
+            }
+        }
+
+        if a.png.is_some() && frame_no + 1 >= a.frames.max(1) + 2 * a.taps.len() as u32 + 1 {
+            if let (Some(out), Some(raw)) = (&a.png, &last_raw) {
+                image::RgbaImage::from_raw(cfg.width, cfg.height, raw.clone())
+                    .ok_or_else(|| anyhow::anyhow!("bad frame size"))?
+                    .save(out)?;
+                eprintln!("wrote {}", out.display());
+            }
+            return Ok(());
+        }
+
+        if let (Some(link), Some(raw)) = (&link, &last_raw)
+            && link.connected.load(std::sync::atomic::Ordering::Relaxed)
+            && start.duration_since(last_sent) > Duration::from_secs(2)
+            && let Some(img) = image::RgbaImage::from_raw(cfg.width, cfg.height, raw.clone())
+        {
+            to_encode.put((img, cfg.rotation, cfg.quality));
+            last_sent = start;
+        }
+
+        if window_start.elapsed() >= Duration::from_secs(10) {
+            let enc: Vec<Duration> = enc_rx.try_iter().collect();
+            let avg_enc = enc.iter().sum::<Duration>() / enc.len().max(1) as u32;
+            eprintln!(
+                "frames: {drawn} drawn in 10s, {:?} avg render, {} encoded, {:?} avg encode",
+                render_time / drawn.max(1),
+                enc.len(),
+                avg_enc
+            );
+            window_start = Instant::now();
+            drawn = 0;
+            render_time = Duration::ZERO;
+        }
+
+        frame_no = frame_no.wrapping_add(1);
+        if let Some(rest) = frame_dt.checked_sub(start.elapsed()) {
+            std::thread::sleep(rest);
+        }
     }
 }

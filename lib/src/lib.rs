@@ -1,4 +1,5 @@
 pub mod protocol;
+pub mod stream;
 
 pub const VENDOR_ID: u16 = 0x303A;
 pub const PRODUCT_ID: u16 = 0x4001;

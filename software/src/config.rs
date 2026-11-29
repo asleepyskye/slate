@@ -1,0 +1,367 @@
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::Deserialize;
+
+use crate::frame::Rotation;
+
+pub const DEFAULT: &str = include_str!("../default-config.toml");
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub quality: u8,
+    pub rotation: Rotation,
+    pub font: String,
+    pub grid: Grid,
+    pub theme: Theme,
+    pub cider: Cider,
+    pub plugins_dir: Option<PathBuf>,
+    pub pages: Vec<Page>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 720,
+            fps: 30,
+            quality: 80,
+            rotation: Rotation::R90,
+            font: "sans-serif".into(),
+            grid: Grid::default(),
+            theme: Theme::default(),
+            cider: Cider::default(),
+            plugins_dir: None,
+            pages: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Grid {
+    pub cols: u32,
+    pub rows: u32,
+    pub gap: f32,
+    pub padding: f32,
+}
+
+impl Default for Grid {
+    fn default() -> Self {
+        Self {
+            cols: 5,
+            rows: 3,
+            gap: 14.0,
+            padding: 18.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Theme {
+    pub background: String,
+    pub tile: String,
+    pub tile_active: String,
+    pub text: String,
+    pub muted: String,
+    pub accent: String,
+    pub warn: String,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self {
+            background: "#11111b".into(),
+            tile: "#1e1e2e".into(),
+            tile_active: "#313244".into(),
+            text: "#cdd6f4".into(),
+            muted: "#7f849c".into(),
+            accent: "#cba6f7".into(),
+            warn: "#f38ba8".into(),
+        }
+    }
+}
+
+pub fn hex(s: &str) -> u32 {
+    u32::from_str_radix(s.trim_start_matches('#'), 16).unwrap_or(0xff00ff)
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Cider {
+    pub enabled: Option<bool>,
+    pub url: Option<String>,
+    pub token: Option<String>,
+    pub token_file: Option<PathBuf>,
+}
+
+impl Cider {
+    pub fn token(&self) -> Option<String> {
+        if let Some(t) = &self.token {
+            return Some(t.clone());
+        }
+        let path = self.token_file.as_ref()?;
+        match std::fs::read_to_string(path) {
+            Ok(t) => Some(t.trim().to_owned()),
+            Err(e) => {
+                eprintln!("config: can't read cider token_file {}: {e}", path.display());
+                None
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub name: String,
+    #[serde(default)]
+    pub tiles: Vec<TileConfig>,
+}
+
+fn one() -> [u32; 2] {
+    [1, 1]
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct TileConfig {
+    pub at: [u32; 2],
+    #[serde(default = "one")]
+    pub size: [u32; 2],
+    #[serde(flatten)]
+    pub kind: TileKind,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Metric {
+    Cpu,
+    Mem,
+    Gpu,
+    Net,
+    Disk,
+    Temp,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TileKind {
+    Clock {
+        #[serde(default)]
+        seconds: bool,
+    },
+    Command {
+        label: String,
+        command: String,
+    },
+    Page {
+        label: String,
+        page: usize,
+    },
+    Media,
+    Stat {
+        metric: Metric,
+        #[serde(default)]
+        sensor: Option<String>,
+    },
+    Stats,
+    Mic,
+    Volume,
+    Mixer,
+    Plugin {
+        path: PathBuf,
+        #[serde(default)]
+        config: toml::Table,
+    },
+}
+
+impl Config {
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        let cfg: Config = toml::from_str(text)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.pages.is_empty(), "config has no pages");
+        anyhow::ensure!(self.fps > 0 && self.fps <= 60, "fps must be 1..=60");
+        anyhow::ensure!(self.grid.cols > 0 && self.grid.rows > 0, "grid needs cols and rows");
+        for (pi, page) in self.pages.iter().enumerate() {
+            let mut used = vec![false; (self.grid.cols * self.grid.rows) as usize];
+            for t in &page.tiles {
+                let [x, y] = t.at;
+                let [w, h] = t.size;
+                anyhow::ensure!(
+                    w > 0 && h > 0 && x + w <= self.grid.cols && y + h <= self.grid.rows,
+                    "page {:?}: tile at {:?} size {:?} doesn't fit a {}x{} grid",
+                    page.name,
+                    t.at,
+                    t.size,
+                    self.grid.cols,
+                    self.grid.rows
+                );
+                for cy in y..y + h {
+                    for cx in x..x + w {
+                        let i = (cy * self.grid.cols + cx) as usize;
+                        anyhow::ensure!(
+                            !used[i],
+                            "page {:?}: tiles overlap at [{cx}, {cy}]",
+                            page.name
+                        );
+                        used[i] = true;
+                    }
+                }
+                if let TileKind::Page { page: target, .. } = t.kind {
+                    anyhow::ensure!(
+                        target < self.pages.len(),
+                        "page {pi}: page tile points at page {target}, there are only {}",
+                        self.pages.len()
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn default_path() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("slate/config.toml")
+}
+
+pub struct Watched {
+    pub path: Option<PathBuf>,
+    stamp: Option<SystemTime>,
+}
+
+fn mtime(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+impl Watched {
+    pub fn load(path: Option<PathBuf>) -> anyhow::Result<(Self, Config)> {
+        match path.filter(|p| p.exists()) {
+            Some(p) => {
+                let cfg = Config::parse(&std::fs::read_to_string(&p)?)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
+                Ok((
+                    Self {
+                        stamp: mtime(&p),
+                        path: Some(p),
+                    },
+                    cfg,
+                ))
+            }
+            None => Ok((
+                Self {
+                    path: None,
+                    stamp: None,
+                },
+                Config::parse(DEFAULT)?,
+            )),
+        }
+    }
+
+    pub fn poll(&mut self) -> Option<anyhow::Result<Config>> {
+        let p = self.path.as_ref()?;
+        let now = mtime(p);
+        if now == self.stamp {
+            return None;
+        }
+        self.stamp = now;
+        Some(
+            std::fs::read_to_string(p)
+                .map_err(Into::into)
+                .and_then(|t| Config::parse(&t)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_is_valid() {
+        let c = Config::parse(DEFAULT).unwrap();
+        assert!(c.pages.len() >= 2);
+        assert_eq!(c.rotation, Rotation::R90);
+    }
+
+    #[test]
+    fn rejects_overlaps_and_out_of_bounds() {
+        let overlap = r#"
+            [[pages]]
+            name = "a"
+            tiles = [
+              { kind = "media", at = [0, 0], size = [2, 2] },
+              { kind = "clock", at = [1, 1] },
+            ]
+        "#;
+        assert!(Config::parse(overlap).unwrap_err().to_string().contains("overlap"));
+
+        let oob = r#"
+            [[pages]]
+            name = "a"
+            tiles = [{ kind = "clock", at = [5, 0] }]
+        "#;
+        assert!(Config::parse(oob).unwrap_err().to_string().contains("doesn't fit"));
+
+        let bad_page = r#"
+            [[pages]]
+            name = "a"
+            tiles = [{ kind = "page", label = "x", page = 3, at = [0, 0] }]
+        "#;
+        assert!(Config::parse(bad_page).is_err());
+    }
+
+    #[test]
+    fn rejects_typos() {
+        let typo = r#"
+            fsp = 30
+            [[pages]]
+            name = "a"
+        "#;
+        assert!(Config::parse(typo).is_err());
+        let bad_kind = r#"
+            [[pages]]
+            name = "a"
+            tiles = [{ kind = "clok", at = [0, 0] }]
+        "#;
+        assert!(Config::parse(bad_kind).is_err());
+    }
+
+    #[test]
+    fn hot_reload_sees_edits() {
+        let dir = std::env::temp_dir().join(format!("slate-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.toml");
+        std::fs::write(&p, DEFAULT).unwrap();
+        let (mut w, _) = Watched::load(Some(p.clone())).unwrap();
+        assert!(w.poll().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&p, DEFAULT.replace("fps = 30", "fps = 20")).unwrap();
+        let filetime = std::fs::File::options().write(true).open(&p).unwrap();
+        filetime
+            .set_modified(SystemTime::now() + std::time::Duration::from_secs(1))
+            .unwrap();
+        let cfg = w.poll().expect("change seen").unwrap();
+        assert_eq!(cfg.fps, 20);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn falls_back_to_default_without_a_file() {
+        let (w, cfg) = Watched::load(Some("/does/not/exist.toml".into())).unwrap();
+        assert!(w.path.is_none());
+        assert!(!cfg.pages.is_empty());
+    }
+}
