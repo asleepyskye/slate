@@ -36,16 +36,23 @@
           ...
         }:
         let
-          esp-idf = pkgs.esp-idf-full.override {
-            rev = "v6.1";
-            sha256 = "sha256-6+mPhof81Yrre8CFar33ufzmPHedSnVfTG5G9A6MbYM=";
-            toolsToInclude = [
-              "riscv32-esp-elf"
-              "openocd-esp32"
-              "esp-rom-elfs"
-              "esp-clang"
-            ];
-          };
+          esp-idf =
+            (pkgs.esp-idf-full.override {
+              rev = "v6.1";
+              sha256 = "sha256-6+mPhof81Yrre8CFar33ufzmPHedSnVfTG5G9A6MbYM=";
+              toolsToInclude = [
+                "riscv32-esp-elf"
+                "openocd-esp32"
+                "esp-rom-elfs"
+                "esp-clang"
+              ];
+              extraPythonPackages = ps: [ ps.rich-click ];
+            }).overrideAttrs
+              (old: {
+                postPatch = (old.postPatch or "") + ''
+                  sed -i '/^esp-idf-sbom$/d; /^idf_drivers_gdb$/d' tools/requirements/requirements.core.txt
+                '';
+              });
         in
         {
           _module.args.pkgs = import inp.nixpkgs {
