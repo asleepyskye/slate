@@ -172,6 +172,7 @@ pub struct CiderExtras {
     pub in_library: Option<bool>,
     pub has_lyrics: bool,
     pub has_synced_lyrics: bool,
+    pub catalog_ids: Vec<String>,
     pub queue: Vec<QueueItem>,
     pub lyrics: Option<Arc<Vec<LyricLine>>>,
 }

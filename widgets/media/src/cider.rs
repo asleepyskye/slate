@@ -29,6 +29,24 @@ struct Artwork {
 #[serde(rename_all = "camelCase")]
 struct PlayParams {
     id: Option<Value>,
+    catalog_id: Option<Value>,
+    reporting_id: Option<Value>,
+}
+
+impl PlayParams {
+    fn catalog_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        for v in [&self.reporting_id, &self.catalog_id, &self.id].into_iter().flatten() {
+            if let Some(id) = id_string(v)
+                && !id.is_empty()
+                && !id.starts_with("i.")
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+            }
+        }
+        ids
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -82,6 +100,7 @@ fn id_string(v: &Value) -> Option<String> {
 
 impl NowPlayingInfo {
     pub fn into_snapshot(self) -> Snapshot {
+        let catalog_ids = self.play_params.as_ref().map(PlayParams::catalog_ids).unwrap_or_default();
         Snapshot {
             track: Track {
                 id: self
@@ -112,6 +131,7 @@ impl NowPlayingInfo {
                 in_library: self.in_library,
                 has_lyrics: self.has_lyrics.unwrap_or(false),
                 has_synced_lyrics: self.has_time_synced_lyrics.unwrap_or(false),
+                catalog_ids,
                 queue: Vec::new(),
                 lyrics: None,
             },
@@ -310,6 +330,18 @@ impl Client {
         Ok(parse_ttml(ttml))
     }
 
+    pub async fn lyrics_any(&self, ids: &[String], storefront: &str) -> anyhow::Result<Vec<LyricLine>> {
+        let mut last = anyhow::anyhow!("no catalog id for this track");
+        for id in ids {
+            match self.lyrics(id, storefront).await {
+                Ok(l) if !l.is_empty() => return Ok(l),
+                Ok(_) => last = anyhow::anyhow!("empty lyrics for {id}"),
+                Err(e) => last = e.context(format!("song {id}")),
+            }
+        }
+        Err(last)
+    }
+
     pub async fn play_pause(&self) -> anyhow::Result<()> {
         self.post("/playpause", None).await
     }
@@ -418,10 +450,8 @@ pub async fn poll(
                     queue_for = Some(s.track.id.clone());
                 }
                 let now = std::time::Instant::now();
-                if lyrics.want(&s.track.id, s.extras.has_lyrics, now)
-                    && let Some(id) = &s.track.id
-                {
-                    let r = client.lyrics(id, &storefront).await;
+                if lyrics.want(&s.track.id, s.extras.has_lyrics, now) {
+                    let r = client.lyrics_any(&s.extras.catalog_ids, &storefront).await;
                     lyrics.got(r, now);
                 }
                 s.extras.queue = queue.clone();
@@ -523,6 +553,23 @@ mod tests {
         assert_eq!(lines[0].text, "first made-up line");
         assert_eq!(lines[1].text, "second & spanned line");
         assert_eq!(lines[1].end, Duration::from_millis(65_500));
+    }
+
+    #[test]
+    fn library_tracks_use_catalog_ids_for_lyrics() {
+        let lib: NowPlayingInfo = serde_json::from_value(json!({
+            "name": "x",
+            "hasLyrics": true,
+            "playParams": { "catalogId": "1740856394", "id": "i.xrX58alSMxB0ApD", "isLibrary": true, "kind": "song", "reportingId": "1887716030" }
+        }))
+        .unwrap();
+        let s = lib.into_snapshot();
+        assert_eq!(s.track.id.as_deref(), Some("i.xrX58alSMxB0ApD"));
+        assert_eq!(s.extras.catalog_ids, ["1887716030", "1740856394"]);
+
+        let cat: NowPlayingInfo =
+            serde_json::from_value(json!({ "playParams": { "id": 1738363766, "kind": "song" } })).unwrap();
+        assert_eq!(cat.into_snapshot().extras.catalog_ids, ["1738363766"]);
     }
 
     #[test]
