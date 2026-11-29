@@ -194,7 +194,13 @@ async fn run(cfg: Config, tx: watch::Sender<DiscordState>, mut cmds: mpsc::Recei
     }
 }
 
-type AvatarMsg = (String, String, Arc<image::RgbaImage>);
+#[derive(Debug)]
+enum ImageFor {
+    Member(String, String),
+    Note(u64),
+}
+
+type AvatarMsg = (ImageFor, Arc<image::RgbaImage>);
 
 struct Session<'a> {
     cfg: &'a Config,
@@ -208,6 +214,15 @@ struct Session<'a> {
     avatars_rx: mpsc::Receiver<AvatarMsg>,
     pending: HashSet<(String, String)>,
     http: reqwest::Client,
+}
+
+fn image_url(cdn: &str, url: &str) -> Option<String> {
+    let rest = url.strip_prefix(cdn)?;
+    if !rest.starts_with('/') {
+        return None;
+    }
+    let base = url.split('?').next()?;
+    Some(format!("{base}?size=128"))
 }
 
 impl<'a> Session<'a> {
@@ -475,30 +490,66 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    fn fetch_image(&self, url: String, what: ImageFor) {
+        let http = self.http.clone();
+        let tx = self.avatars_tx.clone();
+        tokio::spawn(async move {
+            let img = async {
+                let bytes = http.get(&url).send().await?.error_for_status()?.bytes().await?;
+                anyhow::Ok(image::load_from_memory(&bytes)?.to_rgba8())
+            }
+            .await;
+            match img {
+                Ok(i) => {
+                    let _ = tx.send((what, Arc::new(i))).await;
+                }
+                Err(e) => tracing::debug!("discord: image {url}: {e}"),
+            }
+        });
+    }
+
     fn fetch_avatars(&mut self) {
+        let mut want = Vec::new();
         for m in &self.st.members {
             let Some(hash) = &m.avatar_hash else { continue };
             let key = (m.id.clone(), hash.clone());
-            if m.avatar.is_some() || !self.pending.insert(key.clone()) {
-                continue;
+            if m.avatar.is_none() && self.pending.insert(key.clone()) {
+                want.push(key);
             }
-            let url = format!("{}/avatars/{}/{}.png?size=128", self.cfg.cdn, key.0, key.1);
-            let http = self.http.clone();
-            let tx = self.avatars_tx.clone();
-            tokio::spawn(async move {
-                let img = async {
-                    let bytes = http.get(&url).send().await?.error_for_status()?.bytes().await?;
-                    anyhow::Ok(image::load_from_memory(&bytes)?.to_rgba8())
-                }
-                .await;
-                match img {
-                    Ok(i) => {
-                        let _ = tx.send((key.0, key.1, Arc::new(i))).await;
-                    }
-                    Err(e) => tracing::debug!("discord: avatar {url}: {e}"),
-                }
-            });
         }
+        for (id, hash) in want {
+            let url = format!("{}/avatars/{id}/{hash}.png?size=128", self.cfg.cdn);
+            self.fetch_image(url, ImageFor::Member(id, hash));
+        }
+    }
+
+    fn fetch_note_icon(&self) {
+        let Some(n) = self.st.notifications.last() else { return };
+        match n.icon_url.as_deref().and_then(|u| image_url(&self.cfg.cdn, u)) {
+            Some(url) => self.fetch_image(url, ImageFor::Note(n.seq)),
+            None => tracing::debug!("discord: notification icon {:?} isn't on the discord cdn, skipped", n.icon_url),
+        }
+    }
+
+    fn got_image(&mut self, what: ImageFor, img: Arc<image::RgbaImage>) {
+        match what {
+            ImageFor::Member(id, hash) => {
+                for m in self
+                    .st
+                    .members
+                    .iter_mut()
+                    .filter(|m| m.id == id && m.avatar_hash.as_deref() == Some(hash.as_str()))
+                {
+                    m.avatar = Some(Avatar(img.clone()));
+                }
+            }
+            ImageFor::Note(seq) => {
+                if let Some(n) = self.st.notifications.iter_mut().find(|n| n.seq == seq) {
+                    n.icon = Some(Avatar(img));
+                }
+            }
+        }
+        self.publish();
     }
 
     async fn dispatch(&mut self, v: &Value) -> anyhow::Result<()> {
@@ -514,6 +565,9 @@ impl<'a> Session<'a> {
             return self.switch_channel().await;
         }
         if self.st.apply_event(evt, &data) {
+            if evt == "NOTIFICATION_CREATE" {
+                self.fetch_note_icon();
+            }
             self.fetch_avatars();
             self.publish();
         }
@@ -610,11 +664,8 @@ impl<'a> Session<'a> {
                 }
                 _ = refresh.tick(), if !self.cfg.favourites.is_empty() => self.load_favourites().await?,
                 a = self.avatars_rx.recv() => {
-                    if let Some((id, hash, img)) = a {
-                        for m in self.st.members.iter_mut().filter(|m| m.id == id && m.avatar_hash.as_deref() == Some(hash.as_str())) {
-                            m.avatar = Some(Avatar(img.clone()));
-                        }
-                        self.publish();
+                    if let Some((what, img)) = a {
+                        self.got_image(what, img);
                     }
                 }
             }
@@ -647,6 +698,17 @@ mod tests {
         };
         assert!(soon.expired(), "refreshes 5 minutes early");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn notification_icons_only_come_from_the_cdn() {
+        let cdn = "https://cdn.discordapp.com";
+        assert_eq!(
+            image_url(cdn, "https://cdn.discordapp.com/avatars/1/abc.png?size=64").as_deref(),
+            Some("https://cdn.discordapp.com/avatars/1/abc.png?size=128")
+        );
+        assert_eq!(image_url(cdn, "https://cdn.discordapp.com.evil.example/x.png"), None);
+        assert_eq!(image_url(cdn, "http://169.254.169.254/latest"), None);
     }
 
     #[test]

@@ -417,7 +417,7 @@ const DISCORD_AREA: Rect = Rect::new(CONTENT.x, CONTENT.y, CONTENT.w, VOICE_BTN_
 const SHEET_SLIDER: Rect = Rect::new(40.0, VOICE_BTN_Y, 760.0, 96.0);
 const SHEET_MUTE: Rect = Rect::new(820.0, VOICE_BTN_Y, 260.0, 96.0);
 const SHEET_DONE: Rect = Rect::new(1100.0, VOICE_BTN_Y, 140.0, 96.0);
-const TOAST: Rect = Rect::new(W / 2.0 - 420.0, 20.0, 840.0, 100.0);
+const TOAST: Rect = Rect::new(W / 2.0 - 540.0, 24.0, 1080.0, 156.0);
 const TOAST_FOR: Duration = Duration::from_secs(6);
 const VOLUME_SETTLE: Duration = Duration::from_millis(1500);
 
@@ -1435,6 +1435,15 @@ impl Deck {
         for m in &self.services.voice.members {
             if let (Some(a), Some(h)) = (&m.avatar, &m.avatar_hash) {
                 let key = format!("{}/{h}", m.id);
+                if !self.avatars.contains_key(&key) {
+                    self.avatars.insert(key.clone(), round_avatar(&a.0));
+                }
+                live.push(key);
+            }
+        }
+        for n in &self.services.voice.notifications {
+            if let Some(a) = &n.icon {
+                let key = format!("note/{}", n.seq);
                 if !self.avatars.contains_key(&key) {
                     self.avatars.insert(key.clone(), round_avatar(&a.0));
                 }
@@ -3279,27 +3288,40 @@ impl Deck {
         let c = self.colors;
         let (seq, _) = self.toast?;
         let n = self.services.voice.notifications.iter().find(|n| n.seq == seq)?;
+        let size = 108.0;
+        let face = match self.avatars.get(&format!("note/{seq}")) {
+            Some(i) => img(ImageSource::Render(i.clone())).size_full().into_any_element(),
+            None => div()
+                .size_full()
+                .rounded(px(size / 2.0))
+                .bg(alpha(c.accent, 0.2))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon("message", 48.0, c.accent))
+                .into_any_element(),
+        };
         Some(
             at(TOAST)
-                .rounded(px(28.0))
+                .rounded(px(36.0))
                 .bg(rgb(c.tile))
                 .border_1()
                 .border_color(alpha(c.text, 0.12))
-                .px(px(28.0))
+                .px(px(24.0))
                 .flex()
                 .items_center()
-                .gap(px(20.0))
-                .child(icon("message", 34.0, c.accent))
+                .gap(px(26.0))
+                .child(div().flex_none().w(px(size)).h(px(size)).child(face))
                 .child(
                     div()
                         .min_w_0()
                         .flex_1()
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
+                        .gap(px(4.0))
                         .child(
                             div()
-                                .text_size(px(22.0))
+                                .text_size(px(30.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(c.text))
                                 .truncate()
@@ -3307,9 +3329,10 @@ impl Deck {
                         )
                         .child(
                             div()
-                                .text_size(px(20.0))
-                                .text_color(alpha(c.text, 0.7))
-                                .truncate()
+                                .text_size(px(26.0))
+                                .line_height(px(34.0))
+                                .text_color(alpha(c.text, 0.75))
+                                .line_clamp(2)
                                 .child(n.body.clone()),
                         ),
                 )

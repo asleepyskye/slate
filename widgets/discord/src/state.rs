@@ -53,6 +53,8 @@ pub struct Notification {
     pub seq: u64,
     pub title: String,
     pub body: String,
+    pub icon_url: Option<String>,
+    pub icon: Option<Avatar>,
 }
 
 pub const MAX_NOTIFICATIONS: usize = 5;
@@ -205,6 +207,8 @@ impl DiscordState {
                     seq: self.notified,
                     title: s(data, "title").unwrap_or_else(|| "discord".into()),
                     body: s(data, "body").unwrap_or_default(),
+                    icon_url: s(data, "icon_url"),
+                    icon: None,
                 });
                 let extra = self.notifications.len().saturating_sub(MAX_NOTIFICATIONS);
                 self.notifications.drain(..extra);
