@@ -76,3 +76,4 @@ phase 6 wasm plugins, then phase 7 packaging.
 - 2026-11-29: home layout implemented (hero + glances + dock over the art backdrop), default config switched to it; grid layout still supported
 - 2026-11-29: mirror over http (`--mirror`, localhost:7373, mjpeg), `[background]` colour/gradient/image
 - 2026-11-29: lyrics button reliability (retries, transient cider failures), web config editor (localhost, toml_edit ops, validation, .bak, token redaction, csrf/host checks)
+- 2026-11-29: discord widget (official client local rpc: voice channel, members, speaking, mute/deafen; hero/glance/tile/dock/fullscreen; editor section). tested against fakes only, not real discord yet

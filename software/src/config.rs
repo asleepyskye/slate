@@ -22,6 +22,7 @@ pub struct Config {
     pub grid: Grid,
     pub theme: Theme,
     pub cider: Cider,
+    pub discord: Option<DiscordConfig>,
     pub mixer: MixerConfig,
     pub mirror: MirrorConfig,
     pub background: Background,
@@ -44,6 +45,7 @@ impl Default for Config {
             grid: Grid::default(),
             theme: Theme::default(),
             cider: Cider::default(),
+            discord: None,
             mixer: MixerConfig::default(),
             mirror: MirrorConfig::default(),
             background: Background::default(),
@@ -105,6 +107,34 @@ impl Default for Theme {
             accent: "#ff7eb3".into(),
             warn: "#ff5c5c".into(),
             media_accent: MediaAccent::Art,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscordConfig {
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    #[serde(default)]
+    pub client_secret_file: Option<PathBuf>,
+    #[serde(default)]
+    pub redirect_uri: Option<String>,
+}
+
+impl DiscordConfig {
+    pub fn secret(&self) -> Option<String> {
+        if let Some(s) = &self.client_secret {
+            return Some(s.clone());
+        }
+        let p = expand_home(self.client_secret_file.as_ref()?);
+        match std::fs::read_to_string(&p) {
+            Ok(s) => Some(s.trim().to_owned()),
+            Err(e) => {
+                eprintln!("config: can't read discord client_secret_file {}: {e}", p.display());
+                None
+            }
         }
     }
 }
@@ -323,6 +353,7 @@ pub enum TileKind {
     Mic,
     Volume,
     Mixer,
+    Discord,
     Plugin {
         path: PathBuf,
         #[serde(default)]

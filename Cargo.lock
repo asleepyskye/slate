@@ -4498,6 +4498,7 @@ dependencies = [
  "anyhow",
  "audio",
  "chrono",
+ "discord",
  "gpui",
  "gpui_wgpu",
  "image",

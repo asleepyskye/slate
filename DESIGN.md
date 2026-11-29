@@ -224,6 +224,14 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 - each view declares the sources it shows (media, stats, mixer, minutes, seconds); only changes to those cause a redraw. media changes are compared by a signature, because cider's poll produces a "new" state every second even when nothing visible changed
 - stats sampling slows to 5s when nothing shows stats; cider polling slows to 3s while paused
 
+### 3.21 discord through the official client's local rpc
+
+- the only way to show who's in your voice channel and who's speaking, and to toggle mute/deafen, without a bot or a user token is the desktop client's local ipc socket (`$XDG_RUNTIME_DIR/discord-ipc-N`, also checked under the flatpak and snap paths)
+- voice scopes (`rpc.voice.read`, `rpc.voice.write`) are only granted to an app's own developers, so the user creates their own app and puts its id + secret in the config. the first connect makes discord show an approval popup; the oauth token is stored `0600` in `$XDG_STATE_HOME/slate/` and refreshed
+- vesktop/equibop/arrpc don't implement voice rpc, so the widget only supports the official client (the human uses that one)
+- views: hero (channel, up to 4 people, mute + deafen), glance (channel · count + faces), grid tile, a dock pill that toggles mute, and a fullscreen view with speaking rings and per-person mute/deafen badges. avatars come from discord's cdn and are cut into circles once per user + avatar hash
+- the editor treats `discord.client_secret` like the cider token: masked in every api response, restored on save
+
 ## 4. what's verified and what isn't
 
 | thing | how it was checked | status |
@@ -254,6 +262,9 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 | nixos module | evaluated through `nixosSystem`, rule text checked | ✅ |
 | home-manager module | evaluated through `homeManagerConfiguration` (with a stand-in package) | ✅ |
 | nix package | see `PROGRESS.md` for the final build result | — |
+| discord rpc client | rust test against a fake ipc server + fake oauth endpoint: handshake, authorize, token save + reuse, channel, speaking, mute, reconnect | ✅ logic only |
+| discord ui | rendered against a python fake ipc server; tapping mute went through the socket and came back as "muted" | ✅ |
+| discord against the real client | not done: discord wasn't running, and it needs the human's own app id + secret | ❌ |
 
 tests: 69 test functions across `lib/`, `widgets/` and `software/`.
 
@@ -434,7 +445,13 @@ the presentation angle is how llms are hurting open source. these are the things
 - the guards (host header must be localhost, origin must match, writes must be `application/json` so browsers preflight them) were added because the model thought about it while writing the api, not because anything asked for them. the human's request was "localhost only, web is fine". nobody reviewing a vibe-coded feature would necessarily know to check for this
 - the editor's first version shipped a javascript syntax error (one missing parenthesis) that left the page blank. the rust tests all passed; only loading the page in a headless browser and reading the console showed it. the ui code has no tests at all
 
-### 6.20 the other side, for honesty
+### 6.20 a discord integration nobody has run against discord
+
+- the discord widget was written from memory of discord's rpc protocol, which is "private beta" and only half documented. every test is against a fake discord the model wrote itself, from the same memory. if the model misremembers a field name, the fake agrees with it and the tests pass anyway
+- this is the fixture problem from 6.3 again, one level up: the test double and the code under test share one author and one set of assumptions. the only real test is the human pasting their app id into the config and seeing what breaks
+- one small slip while testing: `pkill -f` matched the model's own shell again (same mistake as earlier in the session), killing the command it was running. nothing was lost, but it's the same lesson not sticking
+
+### 6.21 the other side, for honesty
 
 things in this session that open source arguably benefits from:
 

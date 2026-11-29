@@ -222,6 +222,21 @@ function lookTab() {
   ];
 }
 
+function discordCard() {
+  const d = state.config.discord;
+  const help = $("p", { style: "color:var(--muted);font-size:13px;margin:6px 4px 0" },
+    "needs the official discord client and your own app from discord.com/developers (add http://localhost as a redirect). discord asks you to approve slate the first time.");
+  if (!d) return $("div", { class: "card" }, $("h3", {}, "discord"),
+    $("div", { class: "row" }, $("label", { class: "grow" }, "application id", $("input", { placeholder: "paste the app's client id", onchange: (e) => e.target.value && set(["discord"], { client_id: e.target.value.trim() }) }))), help);
+  return $("div", { class: "card" }, $("h3", {}, $("span", {}, "discord"), $("button", { class: "small", onclick: () => confirm("remove the discord setup?") && ops([{ op: "remove", path: ["discord"] }]) }, "remove")),
+    $("div", { class: "grid2" },
+      $("label", {}, "application id", $("input", { value: d.client_id || "", onchange: (e) => set(["discord", "client_id"], e.target.value.trim()) })),
+      $("label", {}, "secret file", $("input", { value: d.client_secret_file || "", placeholder: "~/.config/slate/discord-secret", onchange: (e) => set(["discord", "client_secret_file"], e.target.value || null) })),
+      $("label", {}, "secret" + (d.client_secret ? " (set, hidden)" : ""), $("input", { type: "password", placeholder: d.client_secret ? "leave empty to keep" : "or paste it here", onchange: (e) => e.target.value && set(["discord", "client_secret"], e.target.value) })),
+      $("label", {}, "redirect uri", $("input", { value: d.redirect_uri || "", placeholder: "only if discord asks for it", onchange: (e) => set(["discord", "redirect_uri"], e.target.value || null) }))),
+    help);
+}
+
 function integrationsTab() {
   const c = state.config, cider = c.cider || {}, mixer = c.mixer || {};
   return [
@@ -231,6 +246,7 @@ function integrationsTab() {
         $("label", {}, "storefront", $("input", { value: cider.storefront || "", placeholder: "us", onchange: (e) => set(["cider", "storefront"], e.target.value || null) })),
         $("label", {}, "token file", $("input", { value: cider.token_file || "", placeholder: "~/.config/slate/cider-token", onchange: (e) => set(["cider", "token_file"], e.target.value || null) })),
         $("label", {}, "token" + (cider.token ? " (set, hidden)" : ""), $("input", { type: "password", placeholder: cider.token ? "leave empty to keep" : "paste token", onchange: (e) => e.target.value && set(["cider", "token"], e.target.value) })))),
+    discordCard(),
     $("div", { class: "card" }, $("h3", {}, "mixer"),
       $("div", { class: "row" }, $("label", { class: "grow" }, "hide these apps (comma separated)",
         $("input", { value: (mixer.hide || []).join(", "), onchange: (e) => set(["mixer", "hide"], e.target.value.split(",").map((s) => s.trim()).filter(Boolean)) })))),

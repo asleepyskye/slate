@@ -17,6 +17,10 @@ media_accent = "art"
 [cider]
 url = "http://localhost:10767"
 
+# [discord]
+# client_id = "your app's id from discord.com/developers"
+# client_secret_file = "~/.config/slate/discord-secret"
+
 [mixer]
 hide = []
 

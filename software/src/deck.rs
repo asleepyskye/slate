@@ -209,6 +209,7 @@ fn dock_width(item: &crate::config::ItemConfig) -> f32 {
     let label = match &item.kind {
         TileKind::Command { label, .. } | TileKind::Page { label, .. } => label.chars().count(),
         TileKind::Mic => 5,
+        TileKind::Discord => 7,
         _ => 6,
     };
     26.0 + 30.0 + 12.0 + label as f32 * 12.5 + 30.0
@@ -246,6 +247,30 @@ struct HeroMedia {
     next: Rect,
 }
 
+fn hero_discord_buttons(r: Rect) -> (Rect, Rect) {
+    let y = r.y + r.h - 36.0 - 84.0;
+    (Rect::new(r.x + 36.0, y, 240.0, 84.0), Rect::new(r.x + 36.0 + 256.0, y, 240.0, 84.0))
+}
+
+fn round_avatar(src: &image::RgbaImage) -> Arc<RenderImage> {
+    let s = 160;
+    let mut img = image::imageops::resize(src, s, s, image::imageops::FilterType::Triangle);
+    let r = s as f32 / 2.0;
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let d = ((x as f32 + 0.5 - r).powi(2) + (y as f32 + 0.5 - r).powi(2)).sqrt();
+        p[3] = (p[3] as f32 * (r - d).clamp(0.0, 1.0)) as u8;
+    }
+    to_bgra(img)
+}
+
+fn name_color(id: &str) -> u32 {
+    let mut h = id.bytes().fold(0x811c9dc5u32, |a, b| (a ^ b as u32).wrapping_mul(0x01000193));
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85eb_ca6b);
+    h ^= h >> 13;
+    hsl_to_rgb((h % 12) as f32 / 12.0, 0.42, 0.42)
+}
+
 fn hero_media_layout(r: Rect) -> HeroMedia {
     let pad = 36.0;
     let side = 280.0;
@@ -268,6 +293,7 @@ enum Full {
     Mixer,
     System,
     Clock,
+    Discord,
     Plugin(usize),
 }
 
@@ -386,6 +412,8 @@ fn media_layout(lyrics: bool) -> MediaLayout {
 const LYRICS: Rect = Rect::new(W - 200.0, 24.0, 72.0, 72.0);
 
 const OUTPUT_PILL: Rect = Rect::new(W - 520.0, 30.0, 480.0, 52.0);
+const DISCORD_MUTE: Rect = Rect::new(W / 2.0 - 290.0, H - 36.0 - 96.0, 280.0, 96.0);
+const DISCORD_DEAF: Rect = Rect::new(W / 2.0 + 10.0, H - 36.0 - 96.0, 280.0, 96.0);
 const MIXER_TRACK_TOP: f32 = CONTENT.y + 72.0;
 const MIXER_TRACK_BOTTOM: f32 = CONTENT.y + CONTENT.h - 64.0;
 
@@ -415,6 +443,7 @@ pub struct Deck {
     stats_fast: bool,
     lyric_changed: Option<Instant>,
     bg_image: Option<Arc<RenderImage>>,
+    avatars: HashMap<String, Arc<RenderImage>>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -422,6 +451,7 @@ struct Needs {
     media: bool,
     stats: bool,
     mixer: bool,
+    discord: bool,
     minutes: bool,
     seconds: bool,
 }
@@ -563,6 +593,7 @@ impl Deck {
             last_media_sig: String::new(),
             lyric_changed: None,
             bg_image: None,
+            avatars: HashMap::new(),
             stats_fast: true,
             cfg: cfg.clone(),
         };
@@ -743,6 +774,7 @@ impl Deck {
             Some((_, Full::Mixer)) => n.mixer = true,
             Some((_, Full::System)) => n.stats = true,
             Some((_, Full::Clock)) => n.minutes = true,
+            Some((_, Full::Discord)) => n.discord = true,
             Some((_, Full::Plugin(_))) => {}
             None => {
                 for t in &self.pages[self.page] {
@@ -757,6 +789,7 @@ impl Deck {
                         TileKind::Command { .. } => {
                             n.seconds |= run_label(*t.run.lock().unwrap(), now).is_some()
                         }
+                        TileKind::Discord => n.discord = true,
                         TileKind::Page { .. } | TileKind::Plugin { .. } => {}
                     }
                 }
@@ -800,6 +833,7 @@ impl Deck {
         }
         changed |= need.stats && got.stats;
         changed |= need.mixer && got.mixer;
+        changed |= need.discord && got.discord;
 
         let now = chrono::Local::now().timestamp();
         let tick = if need.seconds { now } else { now / 60 };
@@ -873,6 +907,7 @@ impl Deck {
                 self.pressed = None;
                 if let Some(i) = self.hit(p)
                     && !self.hero_media_tap(i, p)
+                    && !self.hero_discord_tap(i, p)
                 {
                     self.activate(i);
                 }
@@ -947,6 +982,11 @@ impl Deck {
             TileKind::Stat { .. } | TileKind::Stats => Full::System,
             TileKind::Clock { .. } if t.style == Style::Glance && self.hero_idle(self.page) => Full::Media,
             TileKind::Clock { .. } => Full::Clock,
+            TileKind::Discord if t.style == Style::Dock => {
+                self.services.discord(discord::Command::ToggleMute);
+                return;
+            }
+            TileKind::Discord => Full::Discord,
             TileKind::Plugin { .. } => Full::Plugin(i),
         };
         self.anim = Some(Anim::Open {
@@ -990,6 +1030,35 @@ impl Deck {
         true
     }
 
+    fn hero_discord_tap(&mut self, i: usize, p: P) -> bool {
+        let t = &self.pages[self.page][i];
+        if t.style != Style::Hero || !matches!(t.cfg.kind, TileKind::Discord) {
+            return false;
+        }
+        let (mute, deaf) = hero_discord_buttons(t.rect);
+        let cmd = if mute.grow(8.0).contains(p) {
+            discord::Command::ToggleMute
+        } else if deaf.grow(8.0).contains(p) {
+            discord::Command::ToggleDeafen
+        } else {
+            return false;
+        };
+        self.services.discord(cmd);
+        true
+    }
+
+    fn discord_gesture(&mut self, g: Gesture) {
+        match g {
+            Gesture::Tap(p) if DISCORD_MUTE.grow(8.0).contains(p) => {
+                self.services.discord(discord::Command::ToggleMute)
+            }
+            Gesture::Tap(p) if DISCORD_DEAF.grow(8.0).contains(p) => {
+                self.services.discord(discord::Command::ToggleDeafen)
+            }
+            _ => {}
+        }
+    }
+
     fn full_gesture(&mut self, i: usize, view: Full, g: Gesture) {
         match g {
             Gesture::Down(p) => self.back_pressed = BACK.grow(16.0).contains(p),
@@ -1006,6 +1075,7 @@ impl Deck {
         match view {
             Full::Media => self.media_gesture(g),
             Full::Mixer => self.mixer_gesture(g),
+            Full::Discord => self.discord_gesture(g),
             Full::Plugin(idx) => {
                 let (what, p) = match g {
                     Gesture::Tap(p) => ("tap", p),
@@ -1202,6 +1272,23 @@ impl Deck {
             self.art.accent = None;
         }
         self.art.url = url;
+    }
+
+    fn refresh_avatars(&mut self) {
+        let mut live = Vec::new();
+        for m in &self.services.voice.members {
+            if let (Some(a), Some(h)) = (&m.avatar, &m.avatar_hash) {
+                let key = format!("{}/{h}", m.id);
+                if !self.avatars.contains_key(&key) {
+                    self.avatars.insert(key.clone(), round_avatar(&a.0));
+                }
+                live.push(key);
+            }
+        }
+        let gone: Vec<String> = self.avatars.keys().filter(|k| !live.contains(k)).cloned().collect();
+        for k in gone {
+            self.art.stale.extend(self.avatars.remove(&k));
+        }
     }
 }
 
@@ -1544,6 +1631,35 @@ impl Deck {
                         .into_any_element(),
                 ))
             }
+            TileKind::Discord => {
+                let v = &self.services.voice;
+                let flag = (v.self_mute || v.self_deaf).then(|| {
+                    icon(if v.self_deaf { "headphones-off" } else { "mic-off" }, 30.0, c.warn).into_any_element()
+                });
+                let bottom = match self.discord_note() {
+                    Some(note) => div()
+                        .text_size(px(22.0))
+                        .text_color(rgb(c.muted))
+                        .line_clamp(2)
+                        .child(note)
+                        .into_any_element(),
+                    None => div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_size(px(28.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(c.text))
+                                .truncate()
+                                .child(v.channel.as_ref().map(|ch| ch.name.clone()).unwrap_or_default()),
+                        )
+                        .child(self.faces(((w - 2.0 * pad) / 50.0) as usize, (h * 0.2).clamp(32.0, 52.0), accent))
+                        .into_any_element(),
+                };
+                inner(self.frame(Some(self.label("discord").into_any_element()), flag, bottom))
+            }
             TileKind::Plugin { .. } => self
                 .plugins
                 .render(page, idx, w - 2.0 * pad, h - 2.0 * pad, c.text, c.muted, accent, c.warn)
@@ -1684,6 +1800,7 @@ impl Deck {
                     }))
                     .into_any_element()
             }
+            TileKind::Discord => self.hero_discord(r, accent),
             TileKind::Plugin { .. } => self
                 .plugins
                 .render(page, idx, r.w - 72.0, r.h - 72.0, c.text, c.muted, accent, c.warn)
@@ -1944,6 +2061,33 @@ impl Deck {
                 div().text_size(px(28.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(c.text)).child(label.clone()).into_any_element(),
                 Some(icon("forward", 26.0, accent).into_any_element()),
             ),
+            TileKind::Discord => {
+                let v = &self.services.voice;
+                let text = self.discord_note().unwrap_or_else(|| {
+                    format!(
+                        "{} · {}",
+                        v.channel.as_ref().map(|ch| ch.name.as_str()).unwrap_or("voice"),
+                        v.members.len()
+                    )
+                });
+                let right = if v.self_mute || v.self_deaf {
+                    icon(if v.self_deaf { "headphones-off" } else { "mic-off" }, 30.0, c.warn).into_any_element()
+                } else {
+                    self.faces(3, 44.0, accent)
+                };
+                row(
+                    stacked(
+                        "discord".into(),
+                        div()
+                            .text_size(px(24.0))
+                            .text_color(rgb(c.text))
+                            .truncate()
+                            .child(text)
+                            .into_any_element(),
+                    ),
+                    Some(right),
+                )
+            }
             TileKind::Plugin { .. } => self
                 .plugins
                 .render(page, idx, r.w - 40.0, r.h, c.text, c.muted, accent, c.warn)
@@ -1971,6 +2115,14 @@ impl Deck {
             }
             TileKind::Volume | TileKind::Mixer => ("volume".into(), "mixer".into(), c.text),
             TileKind::Media => ("play".into(), "music".into(), c.text),
+            TileKind::Discord => {
+                let muted = self.services.voice.self_mute;
+                (
+                    if muted { "mic-off" } else { "headphones" }.into(),
+                    if muted { "muted" } else { "discord" }.into(),
+                    if muted { c.text } else { accent },
+                )
+            }
             _ => (t.icon.clone().unwrap_or_else(|| "grid".into()), String::new(), c.text),
         };
         let status = match &t.cfg.kind {
@@ -2625,6 +2777,290 @@ impl Deck {
             .into_any_element()
     }
 
+    fn discord_note(&self) -> Option<String> {
+        if self.services.discord.is_none() {
+            return Some("add [discord] to the config".into());
+        }
+        let v = &self.services.voice;
+        Some(match &v.status {
+            discord::Status::NoClient => "discord isn't running".into(),
+            discord::Status::Connecting => "connecting…".into(),
+            discord::Status::WaitingForApproval => "approve slate in discord".into(),
+            discord::Status::Error(e) => e.clone(),
+            discord::Status::Ready if v.channel.is_none() => "not in a voice channel".into(),
+            discord::Status::Ready => return None,
+        })
+    }
+
+    fn avatar(&self, m: &discord::Member, size: f32, ring: u32) -> AnyElement {
+        let c = self.colors;
+        let key = m.avatar_hash.as_ref().map(|h| format!("{}/{h}", m.id));
+        let face = match key.and_then(|k| self.avatars.get(&k)) {
+            Some(i) => img(ImageSource::Render(i.clone())).size_full().into_any_element(),
+            None => div()
+                .size_full()
+                .rounded(px(size / 2.0))
+                .bg(rgb(name_color(&m.id)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(size * 0.42))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(c.text))
+                .child(m.name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default())
+                .into_any_element(),
+        };
+        let badge = (m.muted || m.deafened).then(|| {
+            let b = (size * 0.36).max(20.0);
+            div()
+                .absolute()
+                .right(px(-3.0))
+                .bottom(px(-3.0))
+                .w(px(b))
+                .h(px(b))
+                .rounded(px(b / 2.0))
+                .bg(rgb(c.bg))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(if m.deafened { "headphones-off" } else { "mic-off" }, b * 0.58, c.warn))
+        });
+        let o = (size * 0.05).max(4.0) + 3.0;
+        div()
+            .relative()
+            .flex_none()
+            .w(px(size))
+            .h(px(size))
+            .children(m.speaking.then(|| {
+                div()
+                    .absolute()
+                    .left(px(-o))
+                    .top(px(-o))
+                    .w(px(size + 2.0 * o))
+                    .h(px(size + 2.0 * o))
+                    .rounded(px(size / 2.0 + o))
+                    .border_4()
+                    .border_color(rgb(ring))
+            }))
+            .child(face)
+            .children(badge)
+            .into_any_element()
+    }
+
+    fn faces(&self, max: usize, size: f32, ring: u32) -> AnyElement {
+        let c = self.colors;
+        let members = &self.services.voice.members;
+        let extra = members.len().saturating_sub(max.max(1));
+        let shown = if extra > 0 { max.max(1) - 1 } else { members.len() };
+        let more = (extra > 0).then(|| {
+            div()
+                .flex_none()
+                .w(px(size))
+                .h(px(size))
+                .rounded(px(size / 2.0))
+                .bg(rgb(c.active))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(size * 0.36))
+                .text_color(rgb(c.text))
+                .child(format!("+{}", extra + 1))
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap(px(size * 0.22))
+            .children(members.iter().take(shown).map(|m| self.avatar(m, size, ring)))
+            .children(more)
+            .into_any_element()
+    }
+
+    fn voice_card(&self, m: &discord::Member, size: f32, ring: u32) -> AnyElement {
+        let c = self.colors;
+        div()
+            .w(px(size + 56.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(14.0))
+            .child(self.avatar(m, size, ring))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .text_size(px(if size > 100.0 { 22.0 } else { 18.0 }))
+                    .text_color(rgb(if m.speaking { c.text } else { c.muted }))
+                    .child(div().truncate().child(m.name.clone())),
+            )
+            .into_any_element()
+    }
+
+    fn voice_cards(&self, max: usize, size: f32, ring: u32) -> Vec<AnyElement> {
+        let c = self.colors;
+        let members = &self.services.voice.members;
+        let extra = members.len().saturating_sub(max);
+        let shown = if extra > 0 { max - 1 } else { members.len() };
+        let mut out: Vec<AnyElement> = members.iter().take(shown).map(|m| self.voice_card(m, size, ring)).collect();
+        if extra > 0 {
+            out.push(
+                div()
+                    .w(px(size + 56.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(size))
+                            .h(px(size))
+                            .rounded(px(size / 2.0))
+                            .bg(rgb(c.active))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(size * 0.32))
+                            .text_color(rgb(c.text))
+                            .child(format!("+{}", extra + 1)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    fn voice_button(&self, r: Rect, deafen: bool) -> AnyElement {
+        let c = self.colors;
+        let v = &self.services.voice;
+        let ready = v.status == discord::Status::Ready;
+        let on = if deafen { v.self_deaf } else { v.self_mute };
+        let (name, label) = match (deafen, on) {
+            (false, false) => ("mic", "mute"),
+            (false, true) => ("mic-off", "muted"),
+            (true, false) => ("headphones", "deafen"),
+            (true, true) => ("headphones-off", "deafened"),
+        };
+        at(r)
+            .rounded(px(r.h / 2.0))
+            .bg(if on { alpha(c.warn, 0.28) } else { alpha(c.text, 0.08) })
+            .border_1()
+            .border_color(alpha(c.text, 0.09))
+            .opacity(if ready { 1.0 } else { 0.4 })
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(14.0))
+            .child(icon(name, 32.0, if on { c.warn } else { c.text }))
+            .child(
+                div()
+                    .text_size(px(26.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(c.text))
+                    .child(label),
+            )
+            .into_any_element()
+    }
+
+    fn hero_discord(&self, r: Rect, accent: u32) -> AnyElement {
+        let c = self.colors;
+        let v = &self.services.voice;
+        let (mute, deaf) = hero_discord_buttons(r);
+        let rel = |x: Rect| Rect::new(x.x - r.x, x.y - r.y, x.w, x.h);
+        let title = v.channel.as_ref().map(|ch| ch.name.clone()).unwrap_or_else(|| "voice".into());
+        let body = match self.discord_note() {
+            Some(note) => div()
+                .text_size(px(28.0))
+                .text_color(rgb(c.muted))
+                .line_clamp(3)
+                .child(note)
+                .into_any_element(),
+            None => div().flex().gap(px(22.0)).children(self.voice_cards(4, 96.0, accent)).into_any_element(),
+        };
+        div()
+            .size_full()
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(36.0))
+                    .top(px(36.0))
+                    .w(px(r.w - 72.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(self.label("discord"))
+                    .child(
+                        div()
+                            .text_size(px(40.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(c.text))
+                            .truncate()
+                            .child(title),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(36.0))
+                    .top(px(166.0))
+                    .w(px(r.w - 72.0))
+                    .child(body),
+            )
+            .child(self.voice_button(rel(mute), false))
+            .child(self.voice_button(rel(deaf), true))
+            .into_any_element()
+    }
+
+    fn full_discord(&self) -> AnyElement {
+        let c = self.colors;
+        let v = &self.services.voice;
+        let title = v.channel.as_ref().map(|ch| ch.name.clone()).unwrap_or_else(|| "discord".into());
+        let user = v.user.as_ref().map(|u| {
+            at(OUTPUT_PILL)
+                .flex()
+                .items_center()
+                .justify_end()
+                .text_size(px(20.0))
+                .text_color(rgb(c.muted))
+                .child(u.clone())
+                .into_any_element()
+        });
+        let (size, max) = match v.members.len() {
+            0..=5 => (150.0, 5),
+            6..=10 => (116.0, 10),
+            _ => (84.0, 24),
+        };
+        let area = Rect::new(CONTENT.x, CONTENT.y, CONTENT.w, DISCORD_MUTE.y - CONTENT.y - 24.0);
+        let body = match self.discord_note() {
+            Some(note) => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(30.0))
+                .text_color(rgb(c.muted))
+                .child(note)
+                .into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .flex_wrap()
+                .justify_center()
+                .content_center()
+                .gap_x(px(28.0))
+                .gap_y(px(30.0))
+                .children(self.voice_cards(max, size, c.accent))
+                .into_any_element(),
+        };
+        div()
+            .size_full()
+            .relative()
+            .child(self.chrome(&title, user))
+            .child(at(area).child(body))
+            .child(self.voice_button(DISCORD_MUTE, false))
+            .child(self.voice_button(DISCORD_DEAF, true))
+            .into_any_element()
+    }
+
     fn full_plugin(&self, idx: usize) -> AnyElement {
         let c = self.colors;
         let accent = self.tile_accent(&self.pages[self.page][idx]);
@@ -2642,6 +3078,7 @@ impl Deck {
 impl Render for Deck {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_art();
+        self.refresh_avatars();
         for old in self.art.stale.drain(..) {
             let _ = window.drop_image(old);
         }
@@ -2657,6 +3094,7 @@ impl Render for Deck {
             Full::Mixer => self.full_mixer(),
             Full::System => self.full_system(),
             Full::Clock => self.full_clock(),
+            Full::Discord => self.full_discord(),
             Full::Plugin(idx) => self.full_plugin(idx),
         };
         let overlay = match (self.anim, self.full) {
@@ -2703,8 +3141,11 @@ impl Render for Deck {
                             .child(self.glance_body(page, i, t, r))
                             .into_any_element(),
                         Style::Dock => {
-                            let warn = matches!(t.cfg.kind, TileKind::Mic)
-                                && self.services.mixer.default_source().is_none_or(|d| d.muted);
+                            let warn = match t.cfg.kind {
+                                TileKind::Mic => self.services.mixer.default_source().is_none_or(|d| d.muted),
+                                TileKind::Discord => self.services.voice.self_mute,
+                                _ => false,
+                            };
                             at(r)
                                 .rounded(px(DOCK_H / 2.0))
                                 .bg(if warn {
@@ -2852,6 +3293,20 @@ mod tests {
         assert!(Deck::mixer_columns(0).is_empty());
         assert!((Deck::track_value(MIXER_TRACK_TOP) - 1.0).abs() < 1e-6);
         assert_eq!(Deck::track_value(MIXER_TRACK_BOTTOM + 50.0), 0.0);
+    }
+
+    #[test]
+    fn avatars_are_round_and_names_get_different_colours() {
+        let a = round_avatar(&image::RgbaImage::from_pixel(64, 64, image::Rgba([10, 20, 30, 255])));
+        let f = a.as_bytes(0).unwrap();
+        let px = |x: usize, y: usize| f[(y * 160 + x) * 4 + 3];
+        assert_eq!(px(0, 0), 0);
+        assert_eq!(px(159, 159), 0);
+        assert_eq!(px(80, 80), 255);
+        assert_eq!(px(80, 2), 255);
+        let hues: std::collections::HashSet<u32> =
+            (1..=6).map(|i| (rgb_to_hsl(name_color(&i.to_string())).0 * 12.0).round() as u32).collect();
+        assert!(hues.len() >= 4, "{hues:?}");
     }
 
     #[test]

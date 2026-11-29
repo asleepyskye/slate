@@ -20,6 +20,7 @@ pub struct Changes {
     pub media: bool,
     pub stats: bool,
     pub mixer: bool,
+    pub discord: bool,
 }
 
 pub struct Services {
@@ -27,6 +28,9 @@ pub struct Services {
     pub media: Option<media::Media>,
     pub stats: Option<sysstats::SysStats>,
     pub audio: audio::Audio,
+    pub discord: Option<discord::Discord>,
+    discord_rx: Option<watch::Receiver<discord::DiscordState>>,
+    pub voice: discord::DiscordState,
     media_rx: Option<watch::Receiver<media::State>>,
     stats_rx: Option<watch::Receiver<Arc<sysstats::Stats>>>,
     audio_rx: watch::Receiver<audio::Mixer>,
@@ -65,10 +69,25 @@ impl Services {
 
         let audio = audio::Audio::spawn(audio::Config::default());
 
+        let discord = cfg.discord.as_ref().and_then(|d| match d.secret() {
+            Some(secret) => {
+                let mut c = discord::Config::new(d.client_id.clone(), secret);
+                c.redirect_uri = d.redirect_uri.clone();
+                Some(discord::Discord::spawn(c))
+            }
+            None => {
+                eprintln!("discord: needs client_secret or client_secret_file");
+                None
+            }
+        });
+
         Ok(Self {
             media_rx: media.as_ref().map(|m| m.subscribe()),
             stats_rx: stats.as_ref().map(|s| s.subscribe()),
             audio_rx: audio.subscribe(),
+            discord_rx: discord.as_ref().map(|d| d.subscribe()),
+            voice: discord::DiscordState::default(),
+            discord,
             now_playing: media::State::default(),
             system: stats.as_ref().map(|s| s.latest()),
             mixer: audio::Mixer::default(),
@@ -97,6 +116,12 @@ impl Services {
             self.mixer = self.audio_rx.borrow_and_update().clone();
             c.mixer = true;
         }
+        if let Some(rx) = &mut self.discord_rx
+            && rx.has_changed().unwrap_or(false)
+        {
+            self.voice = rx.borrow_and_update().clone();
+            c.discord = true;
+        }
         c
     }
 
@@ -119,6 +144,14 @@ impl Services {
         self.rt.spawn(async move {
             let _ = a.send(c).await;
         });
+    }
+
+    pub fn discord(&self, c: discord::Command) {
+        if let Some(d) = self.discord.clone() {
+            self.rt.spawn(async move {
+                let _ = d.send(c).await;
+            });
+        }
     }
 
     pub fn top_processes(&self, on: bool) {

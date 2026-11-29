@@ -54,6 +54,20 @@ looks: `font`/`mono_font = "system"` resolve through fontconfig (`sans-serif` / 
 
 **config editor:** `slate --editor` (or any time the mirror is on) serves a web editor at http://127.0.0.1:7373/config with the live preview next to it: pages (hero / glances / dock or grid tiles), look (accent, background, fonts, rotation), integrations (cider, mixer, plugins) and a raw toml tab. edits are validated with the same parser the app uses before anything is written, comments in your file are kept, the previous version is saved as `config.toml.bak`, and the app hot-reloads. the cider token is never sent back to the browser. write requests are only accepted from the editor's own origin on localhost.
 
+**discord:** shows your voice channel (who's in it, who's talking, who's muted) and gives you mute/deafen buttons. it needs the official discord client and your own app:
+
+1. make an app at https://discord.com/developers/applications, and under oauth2 add `http://localhost` as a redirect
+2. put the secret somewhere private (`~/.config/slate/discord-secret`, `chmod 600`)
+3. in the config:
+   ```toml
+   [discord]
+   client_id = "123456789012345678"
+   client_secret_file = "~/.config/slate/discord-secret"
+   ```
+4. add `{ kind = "discord" }` as a hero, glance, dock item or grid tile. the first time, discord pops up asking you to allow slate
+
+the dock version toggles mute on tap; the others open the fullscreen view. if the token exchange complains about the redirect, set `redirect_uri = "http://localhost"` in `[discord]` too.
+
 **background:** `[background]` takes `color = "#rrggbb"`, `gradient = { from = "#…", to = "#…", angle = 160 }` or `image = "~/Pictures/wall.jpg"` (with `blur = true` and `dim = 0.3`). `art = true` layers the blurred album art on top on hero pages while music plays.
 
 cider extras (likes, library, up next) need cider's rpc token: settings → connectivity → manage external application access, then `[cider] token_file = "/path/to/token"`.

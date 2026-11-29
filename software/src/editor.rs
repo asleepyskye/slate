@@ -269,37 +269,49 @@ pub fn apply(doc: &mut DocumentMut, op: &Op) -> anyhow::Result<()> {
     }
 }
 
+const SECRETS: [(&str, &str); 2] = [("cider", "token"), ("discord", "client_secret")];
+
+fn secret(doc: &DocumentMut, table: &str, key: &str) -> Option<String> {
+    doc.get(table)?.get(key)?.as_str().map(str::to_owned)
+}
+
+#[cfg(test)]
 fn token(doc: &DocumentMut) -> Option<String> {
-    doc.get("cider")?.get("token")?.as_str().map(str::to_owned)
+    secret(doc, "cider", "token")
 }
 
 pub fn redact(text: &str) -> String {
     let Ok(mut doc) = text.parse::<DocumentMut>() else {
         return text.to_owned();
     };
-    if token(&doc).is_some()
-        && let Some(t) = doc.get_mut("cider").and_then(|c| c.get_mut("token"))
-        && let Some(v) = t.as_value_mut()
-    {
-        let decor = v.decor().clone();
-        *v = Value::from(MASK);
-        *v.decor_mut() = decor;
+    for (table, key) in SECRETS {
+        if secret(&doc, table, key).is_some()
+            && let Some(t) = doc.get_mut(table).and_then(|c| c.get_mut(key))
+            && let Some(v) = t.as_value_mut()
+        {
+            let decor = v.decor().clone();
+            *v = Value::from(MASK);
+            *v.decor_mut() = decor;
+        }
     }
     doc.to_string()
 }
 
 fn unredact(doc: &mut DocumentMut, original: &str) {
-    if token(doc).as_deref() != Some(MASK) {
-        return;
-    }
-    let real = original.parse::<DocumentMut>().ok().and_then(|d| token(&d));
-    if let Some(c) = doc.get_mut("cider").and_then(|c| c.as_table_like_mut()) {
-        match real {
-            Some(t) => {
-                c.insert("token", Item::Value(Value::from(t)));
-            }
-            None => {
-                c.remove("token");
+    let original = original.parse::<DocumentMut>().ok();
+    for (table, key) in SECRETS {
+        if secret(doc, table, key).as_deref() != Some(MASK) {
+            continue;
+        }
+        let real = original.as_ref().and_then(|d| secret(d, table, key));
+        if let Some(c) = doc.get_mut(table).and_then(|c| c.as_table_like_mut()) {
+            match real {
+                Some(t) => {
+                    c.insert(key, Item::Value(Value::from(t)));
+                }
+                None => {
+                    c.remove(key);
+                }
             }
         }
     }
@@ -325,12 +337,12 @@ pub fn catalog() -> Json {
     serde_json::json!({
         "kinds": {
             "media": [], "clock": ["seconds:bool"], "stat": ["metric:metric", "sensor:string?"],
-            "stats": [], "volume": [], "mixer": [], "mic": [],
+            "stats": [], "volume": [], "mixer": [], "mic": [], "discord": [],
             "command": ["label:string", "command:string"], "page": ["label:string", "page:int"],
             "plugin": ["path:string", "allow:list?"],
         },
         "metrics": ["cpu", "mem", "gpu", "net", "disk", "temp"],
-        "icons": ["terminal", "folder", "grid", "globe", "power", "play", "volume", "mic", "lyrics", "heart"],
+        "icons": ["terminal", "folder", "grid", "globe", "power", "play", "volume", "mic", "lyrics", "heart", "headphones", "users"],
         "fonts": fonts,
         "rotations": [0, 90, 180, 270],
     })
@@ -408,6 +420,7 @@ impl Editor {
         for op in ops {
             apply(&mut doc, op).with_context(|| format!("{op:?}"))?;
         }
+        unredact(&mut doc, &original);
         self.write(doc, &original, existed)
     }
 
@@ -420,9 +433,7 @@ impl Editor {
 
     pub fn validate_text(text: &str) -> anyhow::Result<()> {
         let mut doc: DocumentMut = text.parse()?;
-        if token(&doc).as_deref() == Some(MASK) {
-            unredact(&mut doc, "");
-        }
+        unredact(&mut doc, "");
         Config::parse(&doc.to_string()).map(|_| ())
     }
 }
@@ -530,6 +541,15 @@ dock = [{ kind = "mic" }]
         let mut changed: DocumentMut = red.replace(MASK, "newtoken").parse().unwrap();
         unredact(&mut changed, SAMPLE);
         assert_eq!(token(&changed).as_deref(), Some("newtoken"));
+
+        let with_discord = format!("{SAMPLE}\n[discord]\nclient_id = \"1\"\nclient_secret = \"hush\"\n");
+        let red = redact(&with_discord);
+        assert!(!red.contains("hush") && !red.contains("secret123"));
+        let mut d: DocumentMut = red.parse().unwrap();
+        apply(&mut d, &ops(json!([{ "op": "set", "path": ["discord", "client_id"], "value": "2" }]))[0]).unwrap();
+        unredact(&mut d, &with_discord);
+        assert_eq!(secret(&d, "discord", "client_secret").as_deref(), Some("hush"));
+        assert_eq!(token(&d).as_deref(), Some("secret123"));
     }
 
     #[test]
