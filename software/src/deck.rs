@@ -9,7 +9,9 @@ use gpui::{
 };
 
 use crate::assets;
-use crate::config::{Config, Layout, MediaAccent, Metric, Page, TileConfig, TileKind, hex};
+use crate::config::{
+    Background, Config, Layout, MediaAccent, Metric, Page, TileConfig, TileKind, expand_home, hex,
+};
 use crate::plugins::Plugins;
 use crate::services::{RunHandle, Services, run_label};
 use crate::touch::{Dir, Gesture, P};
@@ -132,6 +134,33 @@ fn to_bgra(mut img: image::RgbaImage) -> Arc<RenderImage> {
         px.0.swap(0, 2);
     }
     Arc::new(RenderImage::new(vec![image::Frame::new(img)]))
+}
+
+fn load_background(b: &Background) -> Option<Arc<RenderImage>> {
+    let path = expand_home(b.image.as_ref()?);
+    let img = match image::open(&path) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("background: couldn't load {}: {e}", path.display());
+            return None;
+        }
+    };
+    let filled = img
+        .resize_to_fill(W as u32, H as u32, image::imageops::FilterType::Triangle)
+        .to_rgba8();
+    let mut out = if b.blur {
+        let tiny = image::imageops::resize(&filled, 32, 18, image::imageops::FilterType::Triangle);
+        image::imageops::resize(&tiny, W as u32 / 2, H as u32 / 2, image::imageops::FilterType::CatmullRom)
+    } else {
+        filled
+    };
+    let keep = 1.0 - b.dim.clamp(0.0, 1.0);
+    for p in out.pixels_mut() {
+        for c in 0..3 {
+            p[c] = (p[c] as f32 * keep) as u8;
+        }
+    }
+    Some(to_bgra(out))
 }
 
 fn backdrop(art: &image::RgbaImage, w: u32, h: u32) -> Arc<RenderImage> {
@@ -385,6 +414,7 @@ pub struct Deck {
     last_media_sig: String,
     stats_fast: bool,
     lyric_changed: Option<Instant>,
+    bg_image: Option<Arc<RenderImage>>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -532,6 +562,7 @@ impl Deck {
             last_tick: 0,
             last_media_sig: String::new(),
             lyric_changed: None,
+            bg_image: None,
             stats_fast: true,
             cfg: cfg.clone(),
         };
@@ -554,6 +585,11 @@ impl Deck {
 
     pub fn reconfigure(&mut self, cfg: Arc<Config>) {
         self.colors = Self::colors(&cfg);
+        if let Some(c) = cfg.background.color.as_deref() {
+            self.colors.bg = hex(c);
+        }
+        self.art.stale.extend(self.bg_image.take());
+        self.bg_image = load_background(&cfg.background);
         self.font = crate::config::resolve_font(&cfg.font, "sans-serif").into();
         self.mono = crate::config::resolve_font(&cfg.mono_font, "monospace").into();
         self.pages = cfg
@@ -909,6 +945,7 @@ impl Deck {
             TileKind::Media => Full::Media,
             TileKind::Mixer | TileKind::Volume => Full::Mixer,
             TileKind::Stat { .. } | TileKind::Stats => Full::System,
+            TileKind::Clock { .. } if t.style == Style::Glance && self.hero_idle(self.page) => Full::Media,
             TileKind::Clock { .. } => Full::Clock,
             TileKind::Plugin { .. } => Full::Plugin(i),
         };
@@ -919,6 +956,13 @@ impl Deck {
         });
         self.full = Some((i, view));
         self.update_needs();
+    }
+
+    fn hero_idle(&self, page: usize) -> bool {
+        self.services.now_playing.active.is_none()
+            && self.pages[page]
+                .iter()
+                .any(|t| t.style == Style::Hero && matches!(t.cfg.kind, TileKind::Media))
     }
 
     fn hero_media_tap(&mut self, i: usize, p: P) -> bool {
@@ -1509,6 +1553,47 @@ impl Deck {
         .into_any_element()
     }
 
+    fn background_layer(&self, with_art: bool) -> Vec<AnyElement> {
+        let c = self.colors;
+        let mut layers = Vec::new();
+        if let Some(i) = &self.bg_image {
+            layers.push(
+                img(ImageSource::Render(i.clone()))
+                    .absolute()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element(),
+            );
+        } else if let Some(g) = &self.cfg.background.gradient {
+            layers.push(
+                div()
+                    .absolute()
+                    .size_full()
+                    .bg(linear_gradient(
+                        g.angle,
+                        linear_color_stop(rgb(hex(&g.from)), 0.0),
+                        linear_color_stop(rgb(hex(&g.to)), 1.0),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if with_art
+            && self.cfg.background.art
+            && self.services.now_playing.active.is_some()
+            && let Some(b) = self.art.backdrop.clone()
+        {
+            layers.push(
+                div()
+                    .absolute()
+                    .size_full()
+                    .child(img(ImageSource::Render(b)).size_full().object_fit(ObjectFit::Cover))
+                    .child(div().absolute().size_full().bg(alpha(c.bg, 0.35)))
+                    .into_any_element(),
+            );
+        }
+        layers
+    }
+
     fn hero_body(&self, page: usize, idx: usize, t: &Placed, r: Rect) -> AnyElement {
         let c = self.colors;
         let accent = self.tile_accent(t);
@@ -1741,6 +1826,20 @@ impl Deck {
         };
         let value_size = (r.h * 0.34).min(44.0);
         match &t.cfg.kind {
+            TileKind::Clock { .. } if self.hero_idle(page) => row(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(self.label("music"))
+                    .child(
+                        div()
+                            .text_size(px(26.0))
+                            .text_color(alpha(c.text, 0.6))
+                            .child("nothing playing"),
+                    )
+                    .into_any_element(),
+                Some(icon("play", 30.0, accent).into_any_element()),
+            ),
             TileKind::Clock { seconds } => {
                 let n = chrono::Local::now();
                 let time = n.format(if *seconds { "%H:%M:%S" } else { "%H:%M" }).to_string();
@@ -2320,7 +2419,6 @@ impl Deck {
         div()
             .size_full()
             .relative()
-            .bg(rgb(c.bg))
             .child(self.chrome("mixer", Some(pill)))
             .children(entries.iter().zip(cols).map(|((id, name, vol, muted), col)| {
                 let v = match self.volume_preview {
@@ -2478,7 +2576,6 @@ impl Deck {
         div()
             .size_full()
             .relative()
-            .bg(rgb(c.bg))
             .child(self.chrome("system", None))
             .child(card(panel(0, 0), Metric::Cpu))
             .child(card(panel(1, 0), Metric::Mem))
@@ -2509,7 +2606,6 @@ impl Deck {
         div()
             .size_full()
             .relative()
-            .bg(rgb(c.bg))
             .child(self.chrome("", None))
             .child(
                 at(Rect::new(0.0, 0.0, W, H))
@@ -2535,7 +2631,6 @@ impl Deck {
         div()
             .size_full()
             .relative()
-            .bg(rgb(c.bg))
             .child(self.chrome("", None))
             .child(at(CONTENT).children(self.plugins.render(
                 self.page, idx, CONTENT.w, CONTENT.h, c.text, c.muted, accent, c.warn,
@@ -2575,7 +2670,7 @@ impl Render for Deck {
             _ => None,
         };
         if let (Some((_, view)), None) = (self.full, overlay) {
-            return root.child(full_view(view));
+            return root.children(self.background_layer(false)).child(full_view(view));
         }
 
         let n = self.pages.len();
@@ -2628,17 +2723,7 @@ impl Render for Deck {
         };
         let off = self.page_offset;
         let is_hero = self.cfg.pages.get(self.page).is_some_and(|p| p.layout == Layout::Hero);
-        let backdrop = is_hero
-            .then(|| self.art.backdrop.clone())
-            .flatten()
-            .filter(|_| self.services.now_playing.active.is_some())
-            .map(|b| {
-                div()
-                    .absolute()
-                    .size_full()
-                    .child(img(ImageSource::Render(b)).size_full().object_fit(ObjectFit::Cover))
-                    .child(div().absolute().size_full().bg(alpha(c.bg, 0.35)))
-            });
+        let backdrop = self.background_layer(is_hero);
         let mut tiles = grid(self.page, off);
         if off < 0.0 && n > 1 {
             tiles.extend(grid((self.page + 1) % n, off + W));
@@ -2666,6 +2751,11 @@ impl Render for Deck {
                 .rounded(px(lerp(18.0, 0.0, t)))
                 .overflow_hidden()
                 .bg(rgb(c.bg))
+                .children(
+                    self.background_layer(false)
+                        .into_iter()
+                        .map(|l| div().absolute().left(px(-r.x)).top(px(-r.y)).w(px(W)).h(px(H)).child(l)),
+                )
                 .child(
                     div()
                         .absolute()

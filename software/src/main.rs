@@ -4,6 +4,7 @@ mod assets;
 mod config;
 mod deck;
 mod frame;
+mod mirror;
 mod plugins;
 mod services;
 mod splash;
@@ -32,9 +33,10 @@ struct Args {
     splash: Option<PathBuf>,
     debug_touch: bool,
     device_preview: bool,
+    mirror: bool,
 }
 
-const HELP: &str = "slate [--config FILE] [--no-usb] [--png OUT.png [--frames N] [--page N] [--tap X,Y]... [--tap-every FRAMES]] [--splash OUT.jpg] [--debug-touch] [--device-preview]";
+const HELP: &str = "slate [--config FILE] [--no-usb] [--png OUT.png [--frames N] [--page N] [--tap X,Y]... [--tap-every FRAMES]] [--splash OUT.jpg] [--debug-touch] [--device-preview] [--mirror]";
 
 fn args() -> anyhow::Result<Args> {
     let mut a = Args {
@@ -48,6 +50,7 @@ fn args() -> anyhow::Result<Args> {
         splash: None,
         debug_touch: false,
         device_preview: false,
+        mirror: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -59,6 +62,7 @@ fn args() -> anyhow::Result<Args> {
             "--page" => a.page = Some(val()?.parse()?),
             "--no-usb" => a.usb = false,
             "--debug-touch" => a.debug_touch = true,
+            "--mirror" => a.mirror = true,
             "--device-preview" => a.device_preview = true,
             "--tap-every" => a.tap_every = val()?.parse::<u32>()?.max(1),
             "--splash" => a.splash = Some(val()?.into()),
@@ -138,6 +142,26 @@ fn spawn_encoder(
         .expect("spawn encoder");
 }
 
+const DEFAULT_MIRROR: &str = "127.0.0.1:7373";
+
+fn spawn_mirror_encoder(input: Arc<Slot<Arc<image::RgbaImage>>>, mirror: mirror::Mirror) {
+    std::thread::Builder::new()
+        .name("mirror-enc".into())
+        .spawn(move || {
+            loop {
+                let Some(img) = input.take_timeout(Duration::from_secs(1)) else {
+                    continue;
+                };
+                let (rgb, w, h) = frame::rotate_to_rgb(img.as_raw(), img.width(), img.height(), Rotation::R0);
+                match frame::encode_jpeg(&rgb, w, h, 85, frame::Chroma::S444) {
+                    Ok(jpeg) => mirror.publish(jpeg),
+                    Err(e) => eprintln!("mirror: {e}"),
+                }
+            }
+        })
+        .expect("spawn mirror encoder");
+}
+
 fn main() -> anyhow::Result<()> {
     let a = args()?;
     let path = a.config.clone().unwrap_or_else(config::default_path);
@@ -199,6 +223,29 @@ fn main() -> anyhow::Result<()> {
         panel: cfg.panel,
         moving,
     };
+
+    let mirror_addr = cfg
+        .mirror
+        .listen
+        .clone()
+        .or_else(|| a.mirror.then(|| DEFAULT_MIRROR.to_owned()))
+        .filter(|_| a.png.is_none());
+    let to_mirror: Arc<Slot<Arc<image::RgbaImage>>> = Arc::default();
+    let mirror = match mirror_addr {
+        Some(addr) => match mirror::Mirror::start(&addr) {
+            Ok(m) => {
+                eprintln!("mirror: http://{}", m.addr);
+                spawn_mirror_encoder(to_mirror.clone(), m.clone());
+                Some(m)
+            }
+            Err(e) => {
+                eprintln!("mirror: couldn't listen on {addr}: {e}");
+                None
+            }
+        },
+        None => None,
+    };
+    let mut was_watching = false;
 
     let mut recognizer = Recognizer::new(Tuning::default());
     let mut last_tick = Instant::now();
@@ -296,6 +343,9 @@ fn main() -> anyhow::Result<()> {
             if changed || settled {
                 let img = Arc::new(img);
                 last_frame = Some(img.clone());
+                if mirror.as_ref().is_some_and(|m| m.watching()) {
+                    to_mirror.put(img.clone());
+                }
                 if link.is_some() {
                     to_encode.put(job(img, &cfg, animating));
                     last_sent = start;
@@ -317,6 +367,15 @@ fn main() -> anyhow::Result<()> {
             }
             return Ok(());
         }
+
+        let watching = mirror.as_ref().is_some_and(|m| m.watching());
+        if watching
+            && !was_watching
+            && let Some(img) = &last_frame
+        {
+            to_mirror.put(img.clone());
+        }
+        was_watching = watching;
 
         if let Some(link) = &link
             && link.connected.load(std::sync::atomic::Ordering::Relaxed)

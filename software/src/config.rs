@@ -23,6 +23,8 @@ pub struct Config {
     pub theme: Theme,
     pub cider: Cider,
     pub mixer: MixerConfig,
+    pub mirror: MirrorConfig,
+    pub background: Background,
     pub plugins_dir: Option<PathBuf>,
     pub pages: Vec<Page>,
 }
@@ -43,6 +45,8 @@ impl Default for Config {
             theme: Theme::default(),
             cider: Cider::default(),
             mixer: MixerConfig::default(),
+            mirror: MirrorConfig::default(),
+            background: Background::default(),
             plugins_dir: None,
             pages: Vec::new(),
         }
@@ -102,6 +106,56 @@ impl Default for Theme {
             warn: "#ff5c5c".into(),
             media_accent: MediaAccent::Art,
         }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MirrorConfig {
+    pub listen: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Gradient {
+    pub from: String,
+    pub to: String,
+    #[serde(default = "default_angle")]
+    pub angle: f32,
+}
+
+fn default_angle() -> f32 {
+    160.0
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Background {
+    pub color: Option<String>,
+    pub gradient: Option<Gradient>,
+    pub image: Option<PathBuf>,
+    pub blur: bool,
+    pub dim: f32,
+    pub art: bool,
+}
+
+impl Default for Background {
+    fn default() -> Self {
+        Self {
+            color: None,
+            gradient: None,
+            image: None,
+            blur: false,
+            dim: 0.3,
+            art: true,
+        }
+    }
+}
+
+pub fn expand_home(p: &Path) -> PathBuf {
+    match (p.strip_prefix("~"), std::env::var_os("HOME")) {
+        (Ok(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => p.to_path_buf(),
     }
 }
 
@@ -289,6 +343,11 @@ impl Config {
         anyhow::ensure!(!self.pages.is_empty(), "config has no pages");
         anyhow::ensure!(self.fps > 0 && self.fps <= 60, "fps must be 1..=60");
         anyhow::ensure!(self.grid.cols > 0 && self.grid.rows > 0, "grid needs cols and rows");
+        let b = &self.background;
+        anyhow::ensure!((0.0..=1.0).contains(&b.dim), "background.dim must be 0..1");
+        for c in b.color.iter().chain(b.gradient.iter().flat_map(|g| [&g.from, &g.to])) {
+            anyhow::ensure!(parse_hex(c).is_some(), "background colours must look like #rrggbb, got {c:?}");
+        }
         let t = &self.theme;
         for (name, c) in [
             ("background", &t.background),
@@ -487,6 +546,34 @@ mod tests {
         );
         assert_eq!(resolve_font("Comic Sans", "sans-serif"), "Comic Sans");
         assert!(!resolve_font("system", "sans-serif").is_empty());
+    }
+
+    #[test]
+    fn backgrounds_and_mirror() {
+        let c = Config::parse(
+            r##"
+            [background]
+            gradient = { from = "#2a1240", to = "#0c0c0e" }
+            image = "~/wall.png"
+            dim = 0.5
+            [mirror]
+            listen = "127.0.0.1:9999"
+            [[pages]]
+            name = "a"
+        "##,
+        )
+        .unwrap();
+        assert_eq!(c.background.gradient.as_ref().unwrap().angle, 160.0);
+        assert!(c.background.art);
+        assert_eq!(c.mirror.listen.as_deref(), Some("127.0.0.1:9999"));
+        let bad = "[background]\ncolor = \"red\"\n[[pages]]\nname = \"a\"";
+        assert!(Config::parse(bad).is_err());
+        let dim = "[background]\ndim = 2.0\n[[pages]]\nname = \"a\"";
+        assert!(Config::parse(dim).is_err());
+        if let Some(home) = std::env::var_os("HOME") {
+            assert_eq!(expand_home(Path::new("~/x.png")), PathBuf::from(home).join("x.png"));
+        }
+        assert_eq!(expand_home(Path::new("/abs.png")), PathBuf::from("/abs.png"));
     }
 
     #[test]
