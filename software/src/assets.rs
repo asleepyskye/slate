@@ -28,6 +28,8 @@ fn icon(name: &str) -> Option<String> {
         "power" => (STROKE, "M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"),
         "headphones" => (STROKE, "M4 15v-3a8 8 0 0 1 16 0v3M4 15a2 2 0 0 1 2-2h1v7H6a2 2 0 0 1-2-2zM20 15a2 2 0 0 0-2-2h-1v7h1a2 2 0 0 0 2-2z"),
         "headphones-off" => (STROKE, "M4 15v-3a8 8 0 0 1 16 0v3M4 15a2 2 0 0 1 2-2h1v7H6a2 2 0 0 1-2-2zM20 15a2 2 0 0 0-2-2h-1v7h1a2 2 0 0 0 2-2zM3 3l18 18"),
+        "leave" => (STROKE, "M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3M16 17l5-5-5-5M21 12H9"),
+        "message" => (STROKE, "M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z"),
         "users" => (STROKE, "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M16 3.5a4 4 0 0 1 0 7.5M18 14a6 6 0 0 1 4 7"),
         "lyrics" => (STROKE, "M4 6h16M4 10.5h11M4 15h16M4 19.5h8"),
         "repeat-one" => (STROKE, "M17 3l3 3-3 3M4 12v-1a5 5 0 0 1 5-5h11M7 21l-3-3 3-3M20 12v1a5 5 0 0 1-5 5H4M12 10v4"),
@@ -65,7 +67,7 @@ mod tests {
     fn every_icon_is_valid_svg() {
         for name in [
             "play", "pause", "next", "prev", "back", "forward", "heart", "heart-filled", "mic",
-            "mic-off", "volume", "volume-off", "shuffle", "repeat", "repeat-one", "lyrics", "terminal", "folder", "grid", "globe", "power", "headphones", "headphones-off", "users",
+            "mic-off", "volume", "volume-off", "shuffle", "repeat", "repeat-one", "lyrics", "terminal", "folder", "grid", "globe", "power", "headphones", "headphones-off", "users", "leave", "message",
         ] {
             let bytes = Assets.load(&path(name)).unwrap().expect(name);
             let svg = std::str::from_utf8(&bytes).unwrap();

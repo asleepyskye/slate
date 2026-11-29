@@ -233,7 +233,9 @@ function discordCard() {
       $("label", {}, "application id", $("input", { value: d.client_id || "", onchange: (e) => set(["discord", "client_id"], e.target.value.trim()) })),
       $("label", {}, "secret file", $("input", { value: d.client_secret_file || "", placeholder: "~/.config/slate/discord-secret", onchange: (e) => set(["discord", "client_secret_file"], e.target.value || null) })),
       $("label", {}, "secret" + (d.client_secret ? " (set, hidden)" : ""), $("input", { type: "password", placeholder: d.client_secret ? "leave empty to keep" : "or paste it here", onchange: (e) => e.target.value && set(["discord", "client_secret"], e.target.value) })),
-      $("label", {}, "redirect uri", $("input", { value: d.redirect_uri || "", placeholder: "only if discord asks for it", onchange: (e) => set(["discord", "redirect_uri"], e.target.value || null) }))),
+      $("label", {}, "redirect uri", $("input", { value: d.redirect_uri || "", placeholder: "only if discord asks for it", onchange: (e) => set(["discord", "redirect_uri"], e.target.value || null) })),
+      $("label", {}, "quick-join channel ids", $("input", { value: (d.channels || []).join(", "), placeholder: "right click a voice channel → copy id", onchange: (e) => set(["discord", "channels"], e.target.value.split(",").map((x) => x.trim()).filter(Boolean)) })),
+      $("label", { class: "inline" }, $("input", { type: "checkbox", checked: !!d.notifications, onchange: (e) => set(["discord", "notifications"], e.target.checked || null) }), "show message notifications on the deck")),
     help);
 }
 

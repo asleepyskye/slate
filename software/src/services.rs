@@ -73,6 +73,8 @@ impl Services {
             Some(secret) => {
                 let mut c = discord::Config::new(d.client_id.clone(), secret);
                 c.redirect_uri = d.redirect_uri.clone();
+                c.favourites = d.channels.clone();
+                c.notifications = d.notifications;
                 Some(discord::Discord::spawn(c))
             }
             None => {

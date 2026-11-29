@@ -121,6 +121,10 @@ pub struct DiscordConfig {
     pub client_secret_file: Option<PathBuf>,
     #[serde(default)]
     pub redirect_uri: Option<String>,
+    #[serde(default)]
+    pub channels: Vec<String>,
+    #[serde(default)]
+    pub notifications: bool,
 }
 
 impl DiscordConfig {

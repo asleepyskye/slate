@@ -1,7 +1,7 @@
 pub mod ipc;
 mod state;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -13,9 +13,10 @@ use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::{mpsc, watch};
 
-pub use state::{Avatar, Channel, DiscordState, Member, Status};
+pub use state::{Avatar, Channel, DiscordState, MAX_NOTIFICATIONS, Member, Notification, Status};
 
-pub const SCOPES: [&str; 3] = ["rpc", "rpc.voice.read", "rpc.voice.write"];
+const VOICE_SCOPES: [&str; 3] = ["rpc", "rpc.voice.read", "rpc.voice.write"];
+const NOTIFICATION_SCOPE: &str = "rpc.notifications.read";
 const CHANNEL_EVENTS: [&str; 5] = [
     "VOICE_STATE_CREATE",
     "VOICE_STATE_UPDATE",
@@ -23,6 +24,7 @@ const CHANNEL_EVENTS: [&str; 5] = [
     "SPEAKING_START",
     "SPEAKING_STOP",
 ];
+const FAVOURITES_REFRESH: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -34,6 +36,8 @@ pub struct Config {
     pub cdn: String,
     pub runtime_dir: Option<PathBuf>,
     pub retry: Duration,
+    pub favourites: Vec<String>,
+    pub notifications: bool,
 }
 
 impl Config {
@@ -51,7 +55,17 @@ impl Config {
             cdn: "https://cdn.discordapp.com".into(),
             runtime_dir: None,
             retry: Duration::from_secs(5),
+            favourites: Vec::new(),
+            notifications: false,
         }
+    }
+
+    pub fn scopes(&self) -> Vec<&'static str> {
+        let mut s = VOICE_SCOPES.to_vec();
+        if self.notifications {
+            s.push(NOTIFICATION_SCOPE);
+        }
+        s
     }
 }
 
@@ -95,10 +109,32 @@ impl Token {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
+pub struct RpcError(pub String);
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RpcError {}
+
+fn unsupported(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<RpcError>().is_some_and(|r| {
+        let m = r.0.to_lowercase();
+        m.contains("unknown command") || m.contains("invalid command") || m.contains("not supported")
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     ToggleMute,
     ToggleDeafen,
+    Leave,
+    Join(String),
+    SetUserVolume(String, f32),
+    ToggleUserMute(String),
 }
 
 #[derive(Clone)]
@@ -125,22 +161,27 @@ impl Discord {
 }
 
 async fn run(cfg: Config, tx: watch::Sender<DiscordState>, mut cmds: mpsc::Receiver<Command>) {
+    let mut keep = DiscordState::default();
     loop {
-        let result = Session::open(&cfg, &tx).await;
-        let status = match result {
-            Ok(mut s) => match s.serve(&mut cmds).await {
-                Ok(()) => Status::NoClient,
-                Err(e) => {
+        let status = match Session::open(&cfg, &tx, keep.clone()).await {
+            Ok(mut s) => {
+                if let Err(e) = s.serve(&mut cmds).await {
                     tracing::debug!("discord: session ended: {e:#}");
-                    Status::NoClient
                 }
-            },
+                keep = DiscordState {
+                    last_channel: s.st.channel.clone().or(s.st.last_channel.clone()),
+                    notifications: s.st.notifications.clone(),
+                    notified: s.st.notified,
+                    ..DiscordState::default()
+                };
+                Status::NoClient
+            }
             Err(e) if e.to_string().contains("no discord ipc socket") => Status::NoClient,
             Err(e) => Status::Error(format!("{e:#}")),
         };
         tx.send_replace(DiscordState {
             status,
-            ..DiscordState::default()
+            ..keep.clone()
         });
         let sleep = tokio::time::sleep(cfg.retry);
         tokio::pin!(sleep);
@@ -153,29 +194,56 @@ async fn run(cfg: Config, tx: watch::Sender<DiscordState>, mut cmds: mpsc::Recei
     }
 }
 
+type AvatarMsg = (String, String, Arc<image::RgbaImage>);
+
 struct Session<'a> {
     cfg: &'a Config,
     tx: &'a watch::Sender<DiscordState>,
     writer: OwnedWriteHalf,
     frames: mpsc::Receiver<(u32, Value)>,
+    backlog: VecDeque<Value>,
     nonce: u64,
     st: DiscordState,
-    avatars_tx: mpsc::Sender<(String, String, Arc<image::RgbaImage>)>,
-    avatars_rx: mpsc::Receiver<(String, String, Arc<image::RgbaImage>)>,
+    avatars_tx: mpsc::Sender<AvatarMsg>,
+    avatars_rx: mpsc::Receiver<AvatarMsg>,
     pending: HashSet<(String, String)>,
     http: reqwest::Client,
 }
 
 impl<'a> Session<'a> {
-    async fn open(cfg: &'a Config, tx: &'a watch::Sender<DiscordState>) -> anyhow::Result<Session<'a>> {
-        let mut stream = None;
+    async fn open(
+        cfg: &'a Config,
+        tx: &'a watch::Sender<DiscordState>,
+        keep: DiscordState,
+    ) -> anyhow::Result<Session<'a>> {
+        let mut skipped = None;
         for path in ipc::socket_candidates(cfg.runtime_dir.as_deref()) {
-            if let Ok(s) = UnixStream::connect(&path).await {
-                stream = Some(s);
-                break;
+            let Ok(stream) = UnixStream::connect(&path).await else {
+                continue;
+            };
+            match Self::start(cfg, tx, stream, keep.clone()).await {
+                Ok(s) => return Ok(s),
+                Err(e) if unsupported(&e) => {
+                    tracing::debug!("discord: {} has no voice rpc ({e:#}), trying the next socket", path.display());
+                    skipped = Some(e);
+                }
+                Err(e) => return Err(e),
             }
         }
-        let stream = stream.context("no discord ipc socket (is discord running?)")?;
+        match skipped {
+            Some(e) => Err(e.context(
+                "only found discord sockets without voice rpc (vesktop/equibop's arrpc?). start the official client",
+            )),
+            None => bail!("no discord ipc socket (is discord running?)"),
+        }
+    }
+
+    async fn start(
+        cfg: &'a Config,
+        tx: &'a watch::Sender<DiscordState>,
+        stream: UnixStream,
+        keep: DiscordState,
+    ) -> anyhow::Result<Session<'a>> {
         let (mut reader, writer) = stream.into_split();
         let (ftx, frames) = mpsc::channel(64);
         tokio::spawn(async move {
@@ -191,10 +259,11 @@ impl<'a> Session<'a> {
             tx,
             writer,
             frames,
+            backlog: VecDeque::new(),
             nonce: 0,
             st: DiscordState {
                 status: Status::Connecting,
-                ..DiscordState::default()
+                ..keep
             },
             avatars_tx,
             avatars_rx,
@@ -254,14 +323,14 @@ impl<'a> Session<'a> {
             }
             if v.get("nonce").and_then(Value::as_str) == Some(nonce.as_str()) {
                 if v.get("evt").and_then(Value::as_str) == Some("ERROR") {
-                    bail!(
-                        "{cmd}: {}",
-                        v.pointer("/data/message").and_then(Value::as_str).unwrap_or("error")
-                    );
+                    let m = v.pointer("/data/message").and_then(Value::as_str).unwrap_or("error");
+                    return Err(RpcError(format!("{cmd}: {m}")).into());
                 }
                 return Ok(v.get("data").cloned().unwrap_or(Value::Null));
             }
-            self.dispatch(&v).await?;
+            if v.get("evt").is_some_and(|e| !e.is_null()) {
+                self.backlog.push_back(v);
+            }
         }
     }
 
@@ -294,7 +363,7 @@ impl<'a> Session<'a> {
         let data = self
             .request(
                 "AUTHORIZE",
-                json!({ "client_id": self.cfg.client_id, "scopes": SCOPES }),
+                json!({ "client_id": self.cfg.client_id, "scopes": self.cfg.scopes() }),
                 None,
                 Duration::from_secs(300),
             )
@@ -330,22 +399,34 @@ impl<'a> Session<'a> {
                 .await
             {
                 Ok(data) => {
+                    let granted: Vec<&str> = data
+                        .get("scopes")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default();
+                    let missing = !granted.is_empty() && self.cfg.scopes().iter().any(|s| !granted.contains(s));
+                    if missing && attempt == 0 {
+                        tracing::debug!("discord: token lacks scopes {:?}, authorizing again", self.cfg.scopes());
+                        let _ = std::fs::remove_file(&self.cfg.token_file);
+                        continue;
+                    }
                     self.st.user = data
                         .pointer("/user/global_name")
                         .or_else(|| data.pointer("/user/username"))
                         .and_then(Value::as_str)
                         .map(str::to_owned);
+                    self.st.user_id = data.pointer("/user/id").and_then(Value::as_str).map(str::to_owned);
                     self.st.status = Status::Ready;
                     return Ok(());
                 }
-                Err(e) if attempt == 0 => {
+                Err(e) if attempt == 0 && !unsupported(&e) => {
                     tracing::debug!("discord: stored token rejected ({e}), authorizing again");
                     let _ = std::fs::remove_file(&self.cfg.token_file);
                 }
                 Err(e) => return Err(e),
             }
         }
-        unreachable!()
+        bail!("discord didn't grant the scopes slate needs")
     }
 
     async fn channel_events(&mut self, cmd: &str) -> anyhow::Result<()> {
@@ -364,6 +445,32 @@ impl<'a> Session<'a> {
             .await?;
         self.st.set_channel(&ch);
         self.fetch_avatars();
+        self.publish();
+        Ok(())
+    }
+
+    async fn switch_channel(&mut self) -> anyhow::Result<()> {
+        self.channel_events("UNSUBSCRIBE").await.ok();
+        self.load_channel().await?;
+        self.channel_events("SUBSCRIBE").await?;
+        self.load_favourites().await
+    }
+
+    async fn load_favourites(&mut self) -> anyhow::Result<()> {
+        let mut out = Vec::new();
+        for id in self.cfg.favourites.clone() {
+            match self
+                .request("GET_CHANNEL", json!({ "channel_id": id }), None, Duration::from_secs(10))
+                .await
+            {
+                Ok(ch) => out.push(Channel { id, ..state::channel(&ch) }),
+                Err(e) if e.downcast_ref::<RpcError>().is_some() => {
+                    tracing::debug!("discord: favourite channel {id}: {e}")
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        self.st.favourites = out;
         self.publish();
         Ok(())
     }
@@ -400,15 +507,57 @@ impl<'a> Session<'a> {
         };
         let data = v.get("data").cloned().unwrap_or(Value::Null);
         if evt == "VOICE_CHANNEL_SELECT" {
-            Box::pin(self.channel_events("UNSUBSCRIBE")).await.ok();
-            Box::pin(self.load_channel()).await?;
-            Box::pin(self.channel_events("SUBSCRIBE")).await?;
-            return Ok(());
+            let to = data.get("channel_id").and_then(Value::as_str);
+            if to == self.st.channel.as_ref().map(|c| c.id.as_str()) {
+                return Ok(());
+            }
+            return self.switch_channel().await;
         }
         if self.st.apply_event(evt, &data) {
             self.fetch_avatars();
             self.publish();
         }
+        Ok(())
+    }
+
+    async fn command(&mut self, c: Command) -> anyhow::Result<()> {
+        let (cmd, args) = match &c {
+            Command::ToggleMute => ("SET_VOICE_SETTINGS", json!({ "mute": !self.st.self_mute })),
+            Command::ToggleDeafen => ("SET_VOICE_SETTINGS", json!({ "deaf": !self.st.self_deaf })),
+            Command::Leave => ("SELECT_VOICE_CHANNEL", json!({ "channel_id": null })),
+            Command::Join(id) => ("SELECT_VOICE_CHANNEL", json!({ "channel_id": id, "force": true })),
+            Command::SetUserVolume(id, v) => (
+                "SET_USER_VOICE_SETTINGS",
+                json!({ "user_id": id, "volume": v.clamp(0.0, 200.0).round() }),
+            ),
+            Command::ToggleUserMute(id) => {
+                let muted = self.st.members.iter().any(|m| &m.id == id && m.local_mute);
+                ("SET_USER_VOICE_SETTINGS", json!({ "user_id": id, "mute": !muted }))
+            }
+        };
+        let data = match self.request(cmd, args, None, Duration::from_secs(10)).await {
+            Ok(d) => d,
+            Err(e) if e.downcast_ref::<RpcError>().is_some() => {
+                tracing::warn!("discord: {c:?} refused: {e}");
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        match cmd {
+            "SET_VOICE_SETTINGS" => {
+                self.st.apply_event("VOICE_SETTINGS_UPDATE", &data);
+            }
+            "SET_USER_VOICE_SETTINGS" => {
+                self.st.apply_user_settings(&data);
+            }
+            _ => {
+                let now = data.get("id").and_then(Value::as_str);
+                if now != self.st.channel.as_ref().map(|c| c.id.as_str()) {
+                    self.switch_channel().await?;
+                }
+            }
+        }
+        self.publish();
         Ok(())
     }
 
@@ -424,7 +573,28 @@ impl<'a> Session<'a> {
                 .await?;
         }
         self.channel_events("SUBSCRIBE").await?;
+        let mut optional = vec!["VOICE_CONNECTION_STATUS"];
+        if self.cfg.notifications {
+            optional.push("NOTIFICATION_CREATE");
+        }
+        for evt in optional {
+            if let Err(e) = self
+                .request("SUBSCRIBE", json!({}), Some(evt), Duration::from_secs(10))
+                .await
+            {
+                if e.downcast_ref::<RpcError>().is_none() {
+                    return Err(e);
+                }
+                tracing::debug!("discord: can't subscribe to {evt}: {e}");
+            }
+        }
+        self.load_favourites().await?;
+        let mut refresh = tokio::time::interval(FAVOURITES_REFRESH);
+        refresh.tick().await;
         loop {
+            while let Some(v) = self.backlog.pop_front() {
+                self.dispatch(&v).await?;
+            }
             tokio::select! {
                 f = self.frames.recv() => {
                     let Some((op, v)) = f else { return Ok(()) };
@@ -436,14 +606,9 @@ impl<'a> Session<'a> {
                 }
                 c = cmds.recv() => {
                     let Some(c) = c else { return Ok(()) };
-                    let args = match c {
-                        Command::ToggleMute => json!({ "mute": !self.st.self_mute }),
-                        Command::ToggleDeafen => json!({ "deaf": !self.st.self_deaf }),
-                    };
-                    let data = self.request("SET_VOICE_SETTINGS", args, None, Duration::from_secs(10)).await?;
-                    self.st.apply_event("VOICE_SETTINGS_UPDATE", &data);
-                    self.publish();
+                    self.command(c).await?;
                 }
+                _ = refresh.tick(), if !self.cfg.favourites.is_empty() => self.load_favourites().await?,
                 a = self.avatars_rx.recv() => {
                     if let Some((id, hash, img)) = a {
                         for m in self.st.members.iter_mut().filter(|m| m.id == id && m.avatar_hash.as_deref() == Some(hash.as_str())) {
@@ -482,5 +647,22 @@ mod tests {
         };
         assert!(soon.expired(), "refreshes 5 minutes early");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn notification_scope_is_opt_in() {
+        let mut c = Config::new("1".into(), "s".into());
+        assert_eq!(c.scopes(), ["rpc", "rpc.voice.read", "rpc.voice.write"]);
+        c.notifications = true;
+        assert!(c.scopes().contains(&"rpc.notifications.read"));
+    }
+
+    #[test]
+    fn arrpc_style_errors_mean_try_another_socket() {
+        let e: anyhow::Error = RpcError("AUTHORIZE: Unknown command: AUTHORIZE".into()).into();
+        assert!(unsupported(&e));
+        let other: anyhow::Error = RpcError("AUTHENTICATE: Invalid token".into()).into();
+        assert!(!unsupported(&other));
+        assert!(!unsupported(&anyhow::anyhow!("unknown command, but not from discord")));
     }
 }

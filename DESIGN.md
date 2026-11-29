@@ -231,6 +231,9 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 - vesktop/equibop/arrpc don't implement voice rpc, so the widget only supports the official client (the human uses that one)
 - views: hero (channel, up to 4 people, mute + deafen), glance (channel · count + faces), grid tile, a dock pill that toggles mute, and a fullscreen view with speaking rings and per-person mute/deafen badges. avatars come from discord's cdn and are cut into circles once per user + avatar hash
 - the editor treats `discord.client_secret` like the cider token: masked in every api response, restored on save
+- second round: per-person volume + local mute (`SET_USER_VOICE_SETTINGS`), leave/join (`SELECT_VOICE_CHANNEL`), quick-join channels from config (`GET_CHANNEL`, refreshed every minute for the people count), ping (`VOICE_CONNECTION_STATUS`), and opt-in message toasts (`NOTIFICATION_CREATE`, needs the extra `rpc.notifications.read` scope, so the stored token is re-authorized when the granted scopes don't cover what's configured)
+- events that arrive while a request waits for its reply are queued and handled afterwards, never inside the request (see 6.20)
+- sockets whose server answers "unknown command" (arrpc) are skipped instead of treated as errors
 
 ## 4. what's verified and what isn't
 
@@ -449,6 +452,8 @@ the presentation angle is how llms are hurting open source. these are the things
 
 - the discord widget was written from memory of discord's rpc protocol, which is "private beta" and only half documented. every test is against a fake discord the model wrote itself, from the same memory. if the model misremembers a field name, the fake agrees with it and the tests pass anyway
 - this is the fixture problem from 6.3 again, one level up: the test double and the code under test share one author and one set of assumptions. the only real test is the human pasting their app id into the config and seeing what breaks
+- it did break on first contact, but not where the fakes could have caught it: equibop's built-in arrpc was listening on `discord-ipc-0`, answered the handshake like discord, then rejected the login with "unknown command". the human hit it within minutes. no fake had a second, half-compatible server on the same socket name
+- the first version also handled discord events *inside* a pending request, so an event that arrived before a reply could start a nested request that ate the outer reply. the original tests never ordered messages that way; it only surfaced when the second round of tests did (join → "channel changed" event → reply). it was in the code that had already been described as tested
 - one small slip while testing: `pkill -f` matched the model's own shell again (same mistake as earlier in the session), killing the command it was running. nothing was lost, but it's the same lesson not sticking
 
 ### 6.21 the other side, for honesty

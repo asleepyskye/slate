@@ -77,3 +77,4 @@ phase 6 wasm plugins, then phase 7 packaging.
 - 2026-11-29: mirror over http (`--mirror`, localhost:7373, mjpeg), `[background]` colour/gradient/image
 - 2026-11-29: lyrics button reliability (retries, transient cider failures), web config editor (localhost, toml_edit ops, validation, .bak, token redaction, csrf/host checks)
 - 2026-11-29: discord widget (official client local rpc: voice channel, members, speaking, mute/deafen; hero/glance/tile/dock/fullscreen; editor section). tested against fakes only, not real discord yet
+- 2026-11-29: lyrics for cider library tracks (use reportingId/catalogId, not the library id). discord round 2: skip arrpc sockets, per-person volume + mute for me, leave/rejoin + quick-join channels, ping, opt-in notification toasts, events queued during requests

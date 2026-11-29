@@ -37,22 +37,40 @@ pub struct Member {
     pub speaking: bool,
     pub muted: bool,
     pub deafened: bool,
+    pub volume: f32,
+    pub local_mute: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Channel {
     pub id: String,
     pub name: String,
+    pub people: usize,
 }
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Notification {
+    pub seq: u64,
+    pub title: String,
+    pub body: String,
+}
+
+pub const MAX_NOTIFICATIONS: usize = 5;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DiscordState {
     pub status: Status,
     pub user: Option<String>,
+    pub user_id: Option<String>,
     pub channel: Option<Channel>,
+    pub last_channel: Option<Channel>,
+    pub favourites: Vec<Channel>,
     pub members: Vec<Member>,
     pub self_mute: bool,
     pub self_deaf: bool,
+    pub ping: Option<u32>,
+    pub notifications: Vec<Notification>,
+    pub notified: u64,
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -75,22 +93,48 @@ pub fn member(vs: &Value) -> Option<Member> {
         avatar_hash: s(user, "avatar"),
         avatar: None,
         speaking: false,
-        muted: b(st, "self_mute") || b(st, "mute") || b(vs, "mute"),
+        muted: b(st, "self_mute") || b(st, "mute"),
         deafened: b(st, "self_deaf") || b(st, "deaf"),
+        volume: vs.get("volume").and_then(Value::as_f64).unwrap_or(100.0) as f32,
+        local_mute: b(vs, "mute"),
     })
 }
 
+pub fn channel(data: &Value) -> Channel {
+    Channel {
+        id: s(data, "id").unwrap_or_default(),
+        name: s(data, "name").unwrap_or_else(|| "voice".into()),
+        people: data.get("voice_states").and_then(Value::as_array).map_or(0, Vec::len),
+    }
+}
+
 impl DiscordState {
+    pub fn apply_user_settings(&mut self, data: &Value) -> bool {
+        let id = data.get("user_id").and_then(Value::as_str).unwrap_or_default();
+        let Some(m) = self.members.iter_mut().find(|m| m.id == id) else {
+            return false;
+        };
+        if let Some(v) = data.get("volume").and_then(Value::as_f64) {
+            m.volume = v as f32;
+        }
+        if let Some(mute) = data.get("mute").and_then(Value::as_bool) {
+            m.local_mute = mute;
+        }
+        true
+    }
+
     pub fn set_channel(&mut self, data: &Value) {
-        if data.is_null() {
-            self.channel = None;
+        let new = (!data.is_null()).then(|| channel(data));
+        if let Some(old) = self.channel.take()
+            && new.as_ref().is_none_or(|n| n.id != old.id)
+        {
+            self.last_channel = Some(old);
+        }
+        let Some(new) = new else {
             self.members.clear();
             return;
-        }
-        self.channel = Some(Channel {
-            id: s(data, "id").unwrap_or_default(),
-            name: s(data, "name").unwrap_or_else(|| "voice".into()),
-        });
+        };
+        self.channel = Some(new);
         let keep: Vec<Member> = std::mem::take(&mut self.members);
         self.members = data
             .get("voice_states")
@@ -145,6 +189,27 @@ impl DiscordState {
                 self.self_deaf = b(data, "deaf");
                 true
             }
+            "VOICE_CONNECTION_STATUS" => {
+                let ping = data
+                    .get("average_ping")
+                    .or_else(|| data.get("last_ping"))
+                    .and_then(Value::as_f64)
+                    .map(|p| p.round() as u32);
+                let changed = ping != self.ping;
+                self.ping = ping;
+                changed
+            }
+            "NOTIFICATION_CREATE" => {
+                self.notified += 1;
+                self.notifications.push(Notification {
+                    seq: self.notified,
+                    title: s(data, "title").unwrap_or_else(|| "discord".into()),
+                    body: s(data, "body").unwrap_or_default(),
+                });
+                let extra = self.notifications.len().saturating_sub(MAX_NOTIFICATIONS);
+                self.notifications.drain(..extra);
+                true
+            }
             _ => false,
         }
     }
@@ -178,8 +243,40 @@ mod tests {
         assert_eq!(st.members[0].avatar_hash.as_deref(), Some("abc"));
         assert_eq!(st.members[1].name, "Owl");
         assert!(st.members[1].muted && st.members[1].deafened);
+        assert_eq!(st.members[0].volume, 100.0);
+        assert_eq!(st.channel.as_ref().unwrap().people, 3);
         st.set_channel(&Value::Null);
         assert!(st.channel.is_none() && st.members.is_empty());
+        assert_eq!(st.last_channel.as_ref().unwrap().name, "hangout", "remembers where you were");
+    }
+
+    #[test]
+    fn local_mute_and_server_mute_are_separate() {
+        let m = member(&json!({
+            "user": { "id": "1", "username": "a" }, "mute": true, "volume": 150.0,
+            "voice_state": { "mute": false, "self_mute": false }
+        }))
+        .unwrap();
+        assert!(m.local_mute && !m.muted);
+        assert_eq!(m.volume, 150.0);
+        let mut st = DiscordState { members: vec![m], ..Default::default() };
+        assert!(st.apply_user_settings(&json!({ "user_id": "1", "volume": 80.0, "mute": false })));
+        assert!(!st.members[0].local_mute && st.members[0].volume == 80.0);
+        assert!(!st.apply_user_settings(&json!({ "user_id": "9", "volume": 1.0 })));
+    }
+
+    #[test]
+    fn ping_and_notifications() {
+        let mut st = DiscordState::default();
+        assert!(st.apply_event("VOICE_CONNECTION_STATUS", &json!({ "state": "VOICE_CONNECTED", "average_ping": 23.6 })));
+        assert_eq!(st.ping, Some(24));
+        assert!(!st.apply_event("VOICE_CONNECTION_STATUS", &json!({ "average_ping": 24.1 })));
+        for i in 0..7 {
+            st.apply_event("NOTIFICATION_CREATE", &json!({ "title": format!("t{i}"), "body": "hi" }));
+        }
+        assert_eq!(st.notified, 7);
+        assert_eq!(st.notifications.len(), MAX_NOTIFICATIONS);
+        assert_eq!(st.notifications.last().unwrap().title, "t6");
     }
 
     #[test]

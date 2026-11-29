@@ -412,8 +412,68 @@ fn media_layout(lyrics: bool) -> MediaLayout {
 const LYRICS: Rect = Rect::new(W - 200.0, 24.0, 72.0, 72.0);
 
 const OUTPUT_PILL: Rect = Rect::new(W - 520.0, 30.0, 480.0, 52.0);
-const DISCORD_MUTE: Rect = Rect::new(W / 2.0 - 290.0, H - 36.0 - 96.0, 280.0, 96.0);
-const DISCORD_DEAF: Rect = Rect::new(W / 2.0 + 10.0, H - 36.0 - 96.0, 280.0, 96.0);
+const VOICE_BTN_Y: f32 = H - 36.0 - 96.0;
+const DISCORD_AREA: Rect = Rect::new(CONTENT.x, CONTENT.y, CONTENT.w, VOICE_BTN_Y - CONTENT.y - 24.0);
+const SHEET_SLIDER: Rect = Rect::new(40.0, VOICE_BTN_Y, 760.0, 96.0);
+const SHEET_MUTE: Rect = Rect::new(820.0, VOICE_BTN_Y, 260.0, 96.0);
+const SHEET_DONE: Rect = Rect::new(1100.0, VOICE_BTN_Y, 140.0, 96.0);
+const TOAST: Rect = Rect::new(W / 2.0 - 420.0, 20.0, 840.0, 100.0);
+const TOAST_FOR: Duration = Duration::from_secs(6);
+const VOLUME_SETTLE: Duration = Duration::from_millis(1500);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum VoiceBtn {
+    Mute,
+    Deafen,
+    Leave,
+}
+
+fn voice_buttons(in_call: bool) -> Vec<(Rect, VoiceBtn)> {
+    let all: &[VoiceBtn] = if in_call {
+        &[VoiceBtn::Mute, VoiceBtn::Deafen, VoiceBtn::Leave]
+    } else {
+        &[VoiceBtn::Mute, VoiceBtn::Deafen]
+    };
+    let (w, gap) = (260.0, 20.0);
+    let total = all.len() as f32 * w + (all.len() - 1) as f32 * gap;
+    all.iter()
+        .enumerate()
+        .map(|(i, b)| (Rect::new((W - total) / 2.0 + i as f32 * (w + gap), VOICE_BTN_Y, w, 96.0), *b))
+        .collect()
+}
+
+fn voice_grid(n: usize) -> (f32, Vec<Rect>) {
+    let (size, per_row, max) = match n {
+        0..=5 => (150.0, 5, 5),
+        6..=10 => (116.0, 5, 10),
+        _ => (84.0, 8, 24),
+    };
+    let shown = n.min(max);
+    let (cell, gap) = (size + 48.0, 24.0);
+    let rows = shown.div_ceil(per_row);
+    let total_h = rows as f32 * cell + rows.saturating_sub(1) as f32 * gap;
+    let y0 = DISCORD_AREA.y + (DISCORD_AREA.h - total_h) / 2.0;
+    let rects = (0..shown)
+        .map(|i| {
+            let (row, col) = (i / per_row, i % per_row);
+            let in_row = per_row.min(shown - row * per_row);
+            let row_w = in_row as f32 * cell + (in_row - 1) as f32 * gap;
+            Rect::new(
+                DISCORD_AREA.x + (DISCORD_AREA.w - row_w) / 2.0 + col as f32 * (cell + gap),
+                y0 + row as f32 * (cell + gap),
+                cell,
+                cell,
+            )
+        })
+        .collect();
+    (size, rects)
+}
+
+fn join_rects(n: usize) -> Vec<Rect> {
+    (0..n)
+        .map(|i| Rect::new(W / 2.0 - 380.0, 200.0 + i as f32 * 100.0, 760.0, 84.0))
+        .collect()
+}
 const MIXER_TRACK_TOP: f32 = CONTENT.y + 72.0;
 const MIXER_TRACK_BOTTOM: f32 = CONTENT.y + CONTENT.h - 64.0;
 
@@ -444,6 +504,10 @@ pub struct Deck {
     lyric_changed: Option<Instant>,
     bg_image: Option<Arc<RenderImage>>,
     avatars: HashMap<String, Arc<RenderImage>>,
+    discord_sel: Option<String>,
+    discord_vol: Option<(f32, Option<Instant>)>,
+    toast: Option<(u64, Instant)>,
+    seen_note: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -594,6 +658,10 @@ impl Deck {
             lyric_changed: None,
             bg_image: None,
             avatars: HashMap::new(),
+            discord_sel: None,
+            discord_vol: None,
+            toast: None,
+            seen_note: 0,
             stats_fast: true,
             cfg: cfg.clone(),
         };
@@ -743,6 +811,8 @@ impl Deck {
         self.back_pressed = false;
         self.seek_preview = None;
         self.volume_preview = None;
+        self.discord_sel = None;
+        self.discord_vol = None;
         self.update_needs();
     }
 
@@ -834,6 +904,24 @@ impl Deck {
         changed |= need.stats && got.stats;
         changed |= need.mixer && got.mixer;
         changed |= need.discord && got.discord;
+        let voice = &self.services.voice;
+        if voice.notified > self.seen_note {
+            self.seen_note = voice.notified;
+            if let Some(n) = voice.notifications.last() {
+                self.toast = Some((n.seq, Instant::now()));
+                changed = true;
+            }
+        }
+        if self.toast.is_some_and(|(_, at)| at.elapsed() >= TOAST_FOR) {
+            self.toast = None;
+            changed = true;
+        }
+        if let Some((_, Some(at))) = self.discord_vol
+            && at.elapsed() >= VOLUME_SETTLE
+        {
+            self.discord_vol = None;
+            changed = true;
+        }
 
         let now = chrono::Local::now().timestamp();
         let tick = if need.seconds { now } else { now / 60 };
@@ -897,6 +985,13 @@ impl Deck {
     }
 
     pub fn gesture(&mut self, g: Gesture) {
+        if let Gesture::Tap(p) = g
+            && self.toast.is_some()
+            && TOAST.contains(p)
+        {
+            self.toast = None;
+            return;
+        }
         if let Some((i, view)) = self.full {
             self.full_gesture(i, view, g);
             return;
@@ -1048,14 +1143,75 @@ impl Deck {
     }
 
     fn discord_gesture(&mut self, g: Gesture) {
-        match g {
-            Gesture::Tap(p) if DISCORD_MUTE.grow(8.0).contains(p) => {
-                self.services.discord(discord::Command::ToggleMute)
+        let v = &self.services.voice;
+        let sel = self
+            .discord_sel
+            .clone()
+            .filter(|id| v.members.iter().any(|m| &m.id == id));
+        let slider = |p: P| ((p.x - SHEET_SLIDER.x - 48.0) / (SHEET_SLIDER.w - 96.0)).clamp(0.0, 1.0) * 200.0;
+        let on_slider = |p: P| SHEET_SLIDER.grow(24.0).contains(p);
+        if let Some(id) = sel.clone() {
+            match g {
+                Gesture::DragStart { start, pos } | Gesture::Drag { start, pos } if on_slider(start) => {
+                    self.discord_vol = Some((slider(pos), None));
+                    return;
+                }
+                Gesture::DragEnd { start, pos } if on_slider(start) => {
+                    let x = slider(pos);
+                    self.discord_vol = Some((x, Some(Instant::now())));
+                    self.services.discord(discord::Command::SetUserVolume(id, x));
+                    return;
+                }
+                Gesture::Tap(p) if on_slider(p) => {
+                    let x = slider(p);
+                    self.discord_vol = Some((x, Some(Instant::now())));
+                    self.services.discord(discord::Command::SetUserVolume(id, x));
+                    return;
+                }
+                Gesture::Tap(p) if SHEET_MUTE.grow(8.0).contains(p) => {
+                    self.services.discord(discord::Command::ToggleUserMute(id));
+                    return;
+                }
+                Gesture::Tap(p) if SHEET_DONE.grow(8.0).contains(p) => {
+                    self.discord_sel = None;
+                    self.discord_vol = None;
+                    return;
+                }
+                _ => {}
             }
-            Gesture::Tap(p) if DISCORD_DEAF.grow(8.0).contains(p) => {
-                self.services.discord(discord::Command::ToggleDeafen)
+        }
+        let Gesture::Tap(p) = g else { return };
+        let in_call = v.channel.is_some();
+        if in_call {
+            let (_, rects) = voice_grid(v.members.len());
+            let overflow = v.members.len() > rects.len();
+            if let Some(i) = rects.iter().position(|r| r.contains(p)) {
+                if !(overflow && i == rects.len() - 1)
+                    && let Some(m) = v.members.get(i)
+                    && v.user_id.as_ref() != Some(&m.id)
+                {
+                    let id = m.id.clone();
+                    self.discord_sel = if sel.as_ref() == Some(&id) { None } else { Some(id) };
+                    self.discord_vol = None;
+                }
+                return;
             }
-            _ => {}
+        } else if v.status == discord::Status::Ready {
+            let targets = self.join_targets();
+            if let Some(i) = join_rects(targets.len()).iter().position(|r| r.contains(p)) {
+                self.services.discord(discord::Command::Join(targets[i].0.id.clone()));
+                return;
+            }
+        }
+        if sel.is_some() {
+            return;
+        }
+        if let Some((_, b)) = voice_buttons(in_call).into_iter().find(|(r, _)| r.grow(8.0).contains(p)) {
+            self.services.discord(match b {
+                VoiceBtn::Mute => discord::Command::ToggleMute,
+                VoiceBtn::Deafen => discord::Command::ToggleDeafen,
+                VoiceBtn::Leave => discord::Command::Leave,
+            });
         }
     }
 
@@ -2878,7 +3034,7 @@ impl Deck {
     fn voice_card(&self, m: &discord::Member, size: f32, ring: u32) -> AnyElement {
         let c = self.colors;
         div()
-            .w(px(size + 56.0))
+            .w(px(size + 48.0))
             .flex()
             .flex_col()
             .items_center()
@@ -2905,7 +3061,7 @@ impl Deck {
         if extra > 0 {
             out.push(
                 div()
-                    .w(px(size + 56.0))
+                    .w(px(size + 48.0))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -2928,20 +3084,32 @@ impl Deck {
         out
     }
 
-    fn voice_button(&self, r: Rect, deafen: bool) -> AnyElement {
+    fn voice_button(&self, r: Rect, b: VoiceBtn) -> AnyElement {
         let c = self.colors;
         let v = &self.services.voice;
         let ready = v.status == discord::Status::Ready;
-        let on = if deafen { v.self_deaf } else { v.self_mute };
-        let (name, label) = match (deafen, on) {
-            (false, false) => ("mic", "mute"),
-            (false, true) => ("mic-off", "muted"),
-            (true, false) => ("headphones", "deafen"),
-            (true, true) => ("headphones-off", "deafened"),
+        let on = match b {
+            VoiceBtn::Mute => v.self_mute,
+            VoiceBtn::Deafen => v.self_deaf,
+            VoiceBtn::Leave => false,
         };
+        let (name, label) = match (b, on) {
+            (VoiceBtn::Mute, false) => ("mic", "mute"),
+            (VoiceBtn::Mute, true) => ("mic-off", "muted"),
+            (VoiceBtn::Deafen, false) => ("headphones", "deafen"),
+            (VoiceBtn::Deafen, true) => ("headphones-off", "deafened"),
+            (VoiceBtn::Leave, _) => ("leave", "leave"),
+        };
+        let warn = on || b == VoiceBtn::Leave;
         at(r)
             .rounded(px(r.h / 2.0))
-            .bg(if on { alpha(c.warn, 0.28) } else { alpha(c.text, 0.08) })
+            .bg(if on {
+                alpha(c.warn, 0.28)
+            } else if warn {
+                alpha(c.warn, 0.14)
+            } else {
+                alpha(c.text, 0.08)
+            })
             .border_1()
             .border_color(alpha(c.text, 0.09))
             .opacity(if ready { 1.0 } else { 0.4 })
@@ -2949,7 +3117,7 @@ impl Deck {
             .items_center()
             .justify_center()
             .gap(px(14.0))
-            .child(icon(name, 32.0, if on { c.warn } else { c.text }))
+            .child(icon(name, 32.0, if warn { c.warn } else { c.text }))
             .child(
                 div()
                     .text_size(px(26.0))
@@ -2958,6 +3126,195 @@ impl Deck {
                     .child(label),
             )
             .into_any_element()
+    }
+
+    fn join_targets(&self) -> Vec<(discord::Channel, bool)> {
+        let v = &self.services.voice;
+        let mut out = Vec::new();
+        if let Some(l) = &v.last_channel
+            && !v.favourites.iter().any(|f| f.id == l.id)
+        {
+            out.push((l.clone(), true));
+        }
+        out.extend(v.favourites.iter().map(|f| (f.clone(), false)));
+        out.truncate(4);
+        out
+    }
+
+    fn join_pill(&self, ch: &discord::Channel, last: bool, r: Rect) -> AnyElement {
+        let c = self.colors;
+        at(r)
+            .rounded(px(r.h / 2.0))
+            .bg(alpha(c.text, 0.08))
+            .border_1()
+            .border_color(alpha(c.text, 0.09))
+            .px(px(32.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.0))
+                    .child(icon("headphones", 30.0, c.accent))
+                    .child(
+                        div()
+                            .text_size(px(28.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(c.text))
+                            .truncate()
+                            .child(ch.name.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(22.0))
+                    .text_color(rgb(c.muted))
+                    .child(if last {
+                        "rejoin".to_string()
+                    } else if ch.people == 0 {
+                        "empty".to_string()
+                    } else {
+                        format!("{} in here", ch.people)
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn person_sheet(&self, m: &discord::Member) -> AnyElement {
+        let c = self.colors;
+        let vol = self.discord_vol.map(|x| x.0).unwrap_or(m.volume);
+        let (h, inner_w) = (SHEET_SLIDER.h, SHEET_SLIDER.w - SHEET_SLIDER.h);
+        let frac = (vol / 200.0).clamp(0.0, 1.0);
+        let fill = if m.local_mute { c.warn } else { c.accent };
+        let slider = at(SHEET_SLIDER)
+            .rounded(px(h / 2.0))
+            .bg(alpha(c.text, 0.08))
+            .border_1()
+            .border_color(alpha(c.text, 0.09))
+            .children((frac > 0.0).then(|| {
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .h_full()
+                    .w(px(h + inner_w * frac))
+                    .rounded(px(h / 2.0))
+                    .bg(alpha(fill, 0.35))
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(h / 2.0 + inner_w * 0.5))
+                    .top(px(22.0))
+                    .w(px(2.0))
+                    .h(px(h - 44.0))
+                    .bg(alpha(c.text, 0.25)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .px(px(32.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(26.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(c.text))
+                            .truncate()
+                            .child(m.name.clone()),
+                    )
+                    .child(self.number(format!("{vol:.0}"), "%", 30.0, c.text)),
+            );
+        let mute = at(SHEET_MUTE)
+            .rounded(px(SHEET_MUTE.h / 2.0))
+            .bg(if m.local_mute { alpha(c.warn, 0.28) } else { alpha(c.text, 0.08) })
+            .border_1()
+            .border_color(alpha(c.text, 0.09))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(12.0))
+            .child(icon(
+                if m.local_mute { "volume-off" } else { "volume" },
+                30.0,
+                if m.local_mute { c.warn } else { c.text },
+            ))
+            .child(
+                div()
+                    .text_size(px(22.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(c.text))
+                    .child(if m.local_mute { "muted for you" } else { "mute for me" }),
+            );
+        let done = at(SHEET_DONE)
+            .rounded(px(SHEET_DONE.h / 2.0))
+            .bg(alpha(c.text, 0.08))
+            .border_1()
+            .border_color(alpha(c.text, 0.09))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(24.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(c.text))
+            .child("done");
+        div()
+            .absolute()
+            .size_full()
+            .child(slider)
+            .child(mute)
+            .child(done)
+            .into_any_element()
+    }
+
+    fn toast_view(&self) -> Option<AnyElement> {
+        let c = self.colors;
+        let (seq, _) = self.toast?;
+        let n = self.services.voice.notifications.iter().find(|n| n.seq == seq)?;
+        Some(
+            at(TOAST)
+                .rounded(px(28.0))
+                .bg(rgb(c.tile))
+                .border_1()
+                .border_color(alpha(c.text, 0.12))
+                .px(px(28.0))
+                .flex()
+                .items_center()
+                .gap(px(20.0))
+                .child(icon("message", 34.0, c.accent))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(22.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(c.text))
+                                .truncate()
+                                .child(n.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(20.0))
+                                .text_color(alpha(c.text, 0.7))
+                                .truncate()
+                                .child(n.body.clone()),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn hero_discord(&self, r: Rect, accent: u32) -> AnyElement {
@@ -3005,8 +3362,8 @@ impl Deck {
                     .w(px(r.w - 72.0))
                     .child(body),
             )
-            .child(self.voice_button(rel(mute), false))
-            .child(self.voice_button(rel(deaf), true))
+            .child(self.voice_button(rel(mute), VoiceBtn::Mute))
+            .child(self.voice_button(rel(deaf), VoiceBtn::Deafen))
             .into_any_element()
     }
 
@@ -3014,51 +3371,85 @@ impl Deck {
         let c = self.colors;
         let v = &self.services.voice;
         let title = v.channel.as_ref().map(|ch| ch.name.clone()).unwrap_or_else(|| "discord".into());
-        let user = v.user.as_ref().map(|u| {
+        let info: Vec<String> = [v.channel.as_ref().and(v.ping).map(|p| format!("{p} ms")), v.user.clone()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let right = (!info.is_empty()).then(|| {
             at(OUTPUT_PILL)
                 .flex()
                 .items_center()
                 .justify_end()
                 .text_size(px(20.0))
                 .text_color(rgb(c.muted))
-                .child(u.clone())
+                .child(info.join("  ·  "))
                 .into_any_element()
         });
-        let (size, max) = match v.members.len() {
-            0..=5 => (150.0, 5),
-            6..=10 => (116.0, 10),
-            _ => (84.0, 24),
-        };
-        let area = Rect::new(CONTENT.x, CONTENT.y, CONTENT.w, DISCORD_MUTE.y - CONTENT.y - 24.0);
-        let body = match self.discord_note() {
-            Some(note) => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(30.0))
-                .text_color(rgb(c.muted))
-                .child(note)
+        let sel = self
+            .discord_sel
+            .as_ref()
+            .and_then(|id| v.members.iter().find(|m| &m.id == id));
+        let mut root = div().size_full().relative().child(self.chrome(&title, right));
+        let not_in_call = v.status == discord::Status::Ready && v.channel.is_none();
+        match self.discord_note() {
+            Some(_) if not_in_call => {
+                let targets = self.join_targets();
+                root = root
+                    .child(
+                        at(Rect::new(0.0, 120.0, W, 50.0))
+                            .flex()
+                            .justify_center()
+                            .text_size(px(26.0))
+                            .text_color(rgb(c.muted))
+                            .child(if targets.is_empty() {
+                                "not in a voice channel"
+                            } else {
+                                "not in a voice channel · tap one to join"
+                            }),
+                    )
+                    .children(
+                        targets
+                            .iter()
+                            .zip(join_rects(targets.len()))
+                            .map(|((ch, last), r)| self.join_pill(ch, *last, r)),
+                    );
+            }
+            Some(note) => {
+                root = root.child(
+                    at(DISCORD_AREA)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(30.0))
+                        .text_color(rgb(c.muted))
+                        .child(note),
+                );
+            }
+            None => {
+                let (size, rects) = voice_grid(v.members.len());
+                let cards = self.voice_cards(rects.len(), size, c.accent);
+                root = root.children(cards.into_iter().zip(rects).enumerate().map(|(i, (card, r))| {
+                    let picked = sel.is_some_and(|m| v.members.get(i).is_some_and(|x| x.id == m.id));
+                    at(r)
+                        .rounded(px(24.0))
+                        .bg(alpha(c.text, if picked { 0.1 } else { 0.0 }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(card)
+                }));
+            }
+        }
+        match sel {
+            Some(m) => root.child(self.person_sheet(m)).into_any_element(),
+            None => root
+                .children(
+                    voice_buttons(v.channel.is_some())
+                        .into_iter()
+                        .map(|(r, b)| self.voice_button(r, b)),
+                )
                 .into_any_element(),
-            None => div()
-                .size_full()
-                .flex()
-                .flex_wrap()
-                .justify_center()
-                .content_center()
-                .gap_x(px(28.0))
-                .gap_y(px(30.0))
-                .children(self.voice_cards(max, size, c.accent))
-                .into_any_element(),
-        };
-        div()
-            .size_full()
-            .relative()
-            .child(self.chrome(&title, user))
-            .child(at(area).child(body))
-            .child(self.voice_button(DISCORD_MUTE, false))
-            .child(self.voice_button(DISCORD_DEAF, true))
-            .into_any_element()
+        }
     }
 
     fn full_plugin(&self, idx: usize) -> AnyElement {
@@ -3108,7 +3499,10 @@ impl Render for Deck {
             _ => None,
         };
         if let (Some((_, view)), None) = (self.full, overlay) {
-            return root.children(self.background_layer(false)).child(full_view(view));
+            return root
+                .children(self.background_layer(false))
+                .child(full_view(view))
+                .children(self.toast_view());
         }
 
         let n = self.pages.len();
@@ -3208,7 +3602,11 @@ impl Render for Deck {
                         .child(full_view(view)),
                 )
         });
-        root.children(backdrop).children(tiles).children(dots).children(overlay)
+        root.children(backdrop)
+            .children(tiles)
+            .children(dots)
+            .children(overlay)
+            .children(self.toast_view())
     }
 }
 

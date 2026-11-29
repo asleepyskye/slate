@@ -68,6 +68,15 @@ looks: `font`/`mono_font = "system"` resolve through fontconfig (`sans-serif` / 
 
 the dock version toggles mute on tap; the others open the fullscreen view. if the token exchange complains about the redirect, set `redirect_uri = "http://localhost"` in `[discord]` too.
 
+in the fullscreen view:
+- tap someone to get a volume slider (0–200%, same as discord's user volume) and "mute for me"
+- **leave** hangs up; when you're not in a call it lists the channel you were last in plus your quick-join channels (`channels = ["voice channel id", …]`, copy ids with discord's developer mode)
+- your ping shows top right while connected
+
+`notifications = true` shows discord's message notifications as a toast on the deck for 6 seconds (tap to dismiss). it's off by default because the toast also shows up on the mirror, so think about that before presenting. turning it on makes discord ask for approval once more, since it's an extra permission.
+
+slate skips sockets that don't speak voice rpc (equibop/vesktop's arrpc sits on `discord-ipc-0` and only does rich presence), so having both running is fine.
+
 **background:** `[background]` takes `color = "#rrggbb"`, `gradient = { from = "#…", to = "#…", angle = 160 }` or `image = "~/Pictures/wall.jpg"` (with `blur = true` and `dim = 0.3`). `art = true` layers the blurred album art on top on hero pages while music plays.
 
 cider extras (likes, library, up next) need cider's rpc token: settings → connectivity → manage external application access, then `[cider] token_file = "/path/to/token"`.
