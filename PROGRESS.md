@@ -68,3 +68,6 @@ phase 6 wasm plugins, then phase 7 packaging.
 - 2026-11-29: ui redesign after feedback ("too small", "looks vibecoded", "swiping the mixer breaks it"): 4x2 grid, tiles are read-only previews, tap opens fullscreen views. neutral palette, pink accent, system fonts via fontconfig, svg icons, path-drawn fading charts. media fullscreen gets a blurred art backdrop and an art-derived accent (hue histogram, not the brightest pixel). mixer drags lock their target stream at drag start; streams younger than 1.5s are hidden; `[mixer] hide` list
 - 2026-11-29: confirmed with cider open: mpris path works (track, art, position); cider's rpc returns 403 without a token, so the extras correctly stay hidden
 - 2026-11-29: host ↔ device confirmed over usb: frames sent, 1443 touch reports received and turned into gestures; orientation confirmed by the human
+- 2026-11-29: banding fixed (565 dither on the host + rgb888 firmware, auto-detected over usb; human flashed 888 and confirmed the blur looks fine)
+- 2026-11-29: lyrics via cider's amapi proxy (token kept out of the repo), two-column lyrics layout with animated lines
+- 2026-11-29: transitions (page slide, open/close reveal), dynamic frame rate, visibility-aware redraws: idle 4.8% -> 2.0% cpu

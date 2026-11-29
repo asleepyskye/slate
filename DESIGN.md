@@ -193,10 +193,36 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 
 ### 3.16 packaging
 
-- **what:** `packages.default` via nci (wrapped with vulkan/wayland libs and the pipewire tools on its path), a home-manager module (`services.slate`: user service + generated config) and a nixos module (`hardware.slate.enable`: a uaccess udev rule)
+- **what:** `packages.default` via nixpkgs' `buildRustPackage` (wrapped with vulkan/wayland libs and the pipewire tools on its path), a home-manager module (`services.slate`: user service + generated config) and a nixos module (`hardware.slate.enable`: a uaccess udev rule)
 - **details:**
   - config hot reload compares the symlink target as well as mtime, because home-manager swaps a symlink between nix store files that all have the same mtime
   - zed's `async-task` patch (a waker fix) was dropped: it points at a commit nix's `fetchGit` can't reach from the default branch. tests and preview runs are fine without it, but it's a known difference from how zed builds gpui
+  - the package isn't built by nci: nci/dream2nix fetches git deps from the default branch only, and zed pins **wgpu** to a commit that isn't on wgpu's `trunk` (and that one can't be dropped). `buildRustPackage` with `allowBuiltinFetchGit` fetches with `allRefs`. nci still provides the dev shell; its export for the `software` crate is switched off
+  - tests don't run in the nix build (`doCheck = false`): they need a dbus daemon, a gpu and a cargo that can build wasm plugins
+
+### 3.17 banding: dither for 565, rgb888 for real
+
+- **found by simulation:** `--device-preview` runs the device pipeline on the host (rotate → jpeg → decode → 565 → back) so the result can be looked at, not guessed. it showed the rgb565 panel, not jpeg, was the main cause: 32 levels per channel turn dark gradients into contours
+- **host:** a 4x4 ordered dither to 565, with values centred in each bucket so jpeg noise doesn't knock them into the next one. jpeg moved to q90 4:4:4
+- **firmware:** rgb888 framebuffer + decoder output by default, at a 40 MHz pixel clock so 24 bpp fits 2 dsi lanes at 700 Mbit/s (≈38 Hz instead of ≈55 Hz). `--features rgb565` keeps the old mode
+- **protocol:** `Config` now carries pixel format + size; the device sends it every 2s and the host's `panel = "auto"` turns the dither on or off from it. the human flashed the 888 firmware and the host log confirmed `pixel format 2`
+
+### 3.18 lyrics from cider's read-only proxy
+
+- cider's documented `/lyrics/:id` route answers with a bearer-auth error, but its `amapi/run-v3` proxy returns the apple music catalog lyrics as line-timed ttml. it's a POST to cider's local server, but it only reads data
+- parsed with a small hand-written ttml scanner (no xml dependency) and fetched once per track when cider says the song has lyrics
+- the human's token was only ever stored in a file in the session scratchpad, never in the repo or the docs. tests use made-up lyric lines
+
+### 3.19 transitions + dynamic frame rate
+
+- page swipes follow the finger; fullscreen views open as a reveal from their tile and close back into it; lyric lines glide and grow; all cubic ease-out, 200–420ms
+- the loop runs at 60 fps only while something moves and otherwise sleeps on the touch channel. frames during motion go out at q75 without dither, and a settled frame always follows
+- not done (see `PLAN.md`): vsync-paced flips on the device, latency instrumentation, a 60 Hz panel in 888 mode, partial updates
+
+### 3.20 only redraw what's visible
+
+- each view declares the sources it shows (media, stats, mixer, minutes, seconds); only changes to those cause a redraw. media changes are compared by a signature, because cider's poll produces a "new" state every second even when nothing visible changed
+- stats sampling slows to 5s when nothing shows stats; cider polling slows to 3s while paused
 
 ## 4. what's verified and what isn't
 
@@ -235,41 +261,55 @@ tests: 69 test functions across `lib/`, `widgets/` and `software/`.
 
 ## 5. usage stats
 
-taken from claude code's own session transcript (`~/.claude/projects/.../<session>.jsonl`), summed per api response. snapshot at 10:49 local. writing this doc came after that, so the real totals are a bit higher.
+taken from claude code's own session transcripts (`~/.claude/projects/.../<session>.jsonl` plus the two subagent transcripts), summed per api response. snapshot at 12:29 local (17:29 utc). the work after that (this doc update) isn't counted.
 
 ### tokens + time
 
 | | main session (opus 5.5) | subagent 1: read zed prs (haiku 5.5) | subagent 2: read cider docs (haiku 5.5) |
 |---|---|---|---|
-| api calls | 90 | 2 | 5 |
-| tool calls | 117 | 4 | 5 |
-| fresh input tokens | 194 | 4 | 12 |
-| cache-write input tokens | 259,460 | 34,568 | 19,081 |
-| cache-read input tokens | 15,041,828 | 3,781 | 57,216 |
-| output tokens | 150,228 | 3,276 | 6,516 |
-| wall time | 35m 24s | 18s | 28s |
+| api calls | 358 | 2 | 5 |
+| tool calls | 406 | 4 | 5 |
+| web searches | 11 | 0 | 0 |
+| fresh input tokens | 766 | 4 | 12 |
+| cache-write input tokens | 762,301 | 34,568 | 19,081 |
+| cache-read input tokens | 158,132,209 | 3,781 | 57,216 |
+| output tokens | 512,310 | 3,276 | 6,516 |
+| wall time | 2h 16m (10:13–12:29 local, including time waiting on the human) | 18s | 28s |
 
-- **total input** (all kinds, all three agents): ~15.4 million tokens, ~98% of it cache reads. each tool call re-sends the conversation so far, and the cache is what makes that affordable
-- **total output:** ~160k tokens
-- web searches: 9 (all in the main session)
+- **total input:** ~159 million tokens, 99.5% of it cache reads. every tool call re-sends the whole conversation, so input grows roughly with the square of session length. the cache is what makes that affordable, not what makes it small
+- **total output:** ~522k tokens
+- the first snapshot (10:49, 35 minutes in) was 15.4M input / 160k output. the remaining ~1h40m cost about 10x the input
 - dollar cost: not computed. it depends on the plan/pricing, and making up a number would be worse than leaving it out
 
 ### code
 
-diff from the last human commit (`43f7d70`) to `e6afa42`:
+diff from the last human commit (`43f7d70`) to the end of the session:
 
 | | lines added | lines removed |
 |---|---|---|
-| rust | 3,696 | 21 |
+| rust | 9,262 | 229 |
 | json fixtures | 9,872 | 0 |
-| markdown | 385 | 0 (before this doc) |
-| toml | 41 | 1 |
-| nix | 1 | 0 |
-| Cargo.lock | 1,060 | 22 |
+| markdown | 944 | 0 |
+| toml / wit / nix / sh / c | 412 | 17 |
+| Cargo.lock | 3,869 | 1,592 |
 
-- **dependency graph:** 473 → 566 crates in `Cargo.lock` (+93), mostly from `zbus`, `reqwest` + rustls + `aws-lc-rs`, `image`, `sysinfo`
-- **commits:** 9 backfilled (human code) + 7 written in the session (before this doc)
-- **rough rate:** ~3,700 lines of rust plus tests in ~35 minutes of wall clock, all while the human was doing something else
+- **rust in the repo now:** ~9,900 lines, almost all of it written this session
+- **tests:** 81 test functions
+- **dependency graph:** 473 → 660 crates in `Cargo.lock` (+187): zbus, reqwest/rustls/aws-lc, image, sysinfo, **gpui from zed's git** (with wgpu from git), wasmtime + wasi, jpeg-encoder, chrono, toml, ureq
+- **commits:** 9 backfilled (human code) + 25 written in the session
+- **hardware:** flashed to the real board 3 times by claude (once more by the human); host ↔ device verified over usb
+
+### resource usage of the result (host app, idle on the home page, device attached)
+
+| | before optimisation | after |
+|---|---|---|
+| cpu | 4.8% of one core | 2.0% |
+| rss | 133 MB | 127 MB |
+| threads | 18 | 18 |
+| main-thread wakeups | 36/s | 11/s |
+| render / encode per frame | ~2.5ms / ~7-10ms | same; done less often |
+
+caveat: the "before" run may have used the rgb565 dither path and the "after" run ran against the rgb888 firmware (no dither), so part of the gain is the firmware, not the host changes. one "after" run showed a 10-second burst of ~31 redraws/s right after startup that never came back and wasn't explained.
 
 ---
 
@@ -349,11 +389,25 @@ the presentation angle is how llms are hurting open source. these are the things
 
 ### 6.12 upstream gets the bill
 
+- zed pins wgpu to a commit that isn't on wgpu's main branch, so anything that depends on gpui inherits a git dependency that standard nix tooling can't fetch without special flags. that's one ecosystem's choice making every downstream packager's life harder
 - building the nix package clones the **entire zed repository**, hundreds of thousands of git objects, to compile one ui crate, because the pinned revision isn't on crates.io. every ci run and every user build repeats that against github
 - the gpui api it relies on is `test-support`, which zed exposes for its own tests and benchmarks. depending on it is legal but fragile, and when it breaks, the natural place to complain is zed's issue tracker
 - it found real problems in tools it used: espflash 4.6 panicking on a p4 elf, esp-dev lagging esp-idf 6.1, cider's docs contradicting themselves. it worked around all three and **reported none of them upstream**
 
-### 6.13 the other side, for honesty
+### 6.13 a secret pasted into an ai chat
+
+- to enable lyrics, the human pasted cider's api token straight into the conversation ("don't do anything stupid, readonly")
+- claude kept it out of the repo and the docs, but it now exists in the model provider's conversation logs and in local session transcripts. "the model was careful" doesn't undo where the secret went
+- **point for the talk:** ai assistants make it normal to paste credentials into a third party's text box, because that's the fastest way to get the feature working
+
+### 6.14 more of the model's own mistakes, caught late or by luck
+
+- a blanket text replacement (`ART.` → `l.art.`) also changed `HEART.` into `HEl.art.`. the compiler caught it
+- `pkill -f "target/release/slate"` matched the model's own shell command line and killed it mid-command, so the commands after it in that same call never ran
+- the new integer dither had a systematic +4 brightness bias. a test written earlier (by the same model) caught it, which is the good case
+- the first resource measurement after "optimising" showed cpu going **up** (17.8%) from a transient burst nobody could explain. a less careful run would have reported whichever number looked best
+
+### 6.15 the other side, for honesty
 
 things in this session that open source arguably benefits from:
 
