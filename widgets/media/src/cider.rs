@@ -295,6 +295,7 @@ impl Client {
         let r: Value = self
             .http
             .post(format!("{}/api/v1/amapi/run-v3", self.base))
+            .timeout(Duration::from_secs(8))
             .header("apptoken", self.token.clone().unwrap_or_default())
             .json(&json!({ "path": format!("/v1/catalog/{storefront}/songs/{id}/lyrics") }))
             .send()
@@ -341,6 +342,48 @@ impl Client {
     }
 }
 
+const LYRICS_TRIES: u32 = 5;
+const LYRICS_RETRY: Duration = Duration::from_secs(5);
+const GONE_AFTER: u32 = 3;
+
+#[derive(Debug, Default)]
+struct LyricsFetch {
+    track: Option<String>,
+    lines: Option<Arc<Vec<LyricLine>>>,
+    attempts: u32,
+    retry_at: Option<std::time::Instant>,
+    none: bool,
+}
+
+impl LyricsFetch {
+    fn want(&mut self, track: &Option<String>, has_lyrics: bool, now: std::time::Instant) -> bool {
+        if self.track != *track {
+            *self = Self {
+                track: track.clone(),
+                ..Self::default()
+            };
+        }
+        has_lyrics
+            && track.is_some()
+            && self.lines.is_none()
+            && !self.none
+            && self.attempts < LYRICS_TRIES
+            && self.retry_at.is_none_or(|t| now >= t)
+    }
+
+    fn got(&mut self, r: anyhow::Result<Vec<LyricLine>>, now: std::time::Instant) {
+        self.attempts += 1;
+        match r {
+            Ok(l) if !l.is_empty() => self.lines = Some(Arc::new(l)),
+            Ok(_) => self.none = true,
+            Err(e) => {
+                tracing::debug!("cider: lyrics attempt {} failed: {e}", self.attempts);
+                self.retry_at = Some(now + LYRICS_RETRY);
+            }
+        }
+    }
+}
+
 pub async fn poll(
     client: Client,
     interval: Duration,
@@ -350,7 +393,8 @@ pub async fn poll(
 ) {
     let mut queue_for: Option<Option<String>> = None;
     let mut queue = Vec::new();
-    let mut lyrics: Option<Arc<Vec<LyricLine>>> = None;
+    let mut lyrics = LyricsFetch::default();
+    let mut failures = 0u32;
     loop {
         let snap = if client.active().await {
             match client.snapshot().await {
@@ -365,29 +409,34 @@ pub async fn poll(
         };
         let snap = match snap {
             Some(mut s) => {
+                failures = 0;
                 if queue_for.as_ref() != Some(&s.track.id) {
                     queue = client
                         .queue(s.track.id.as_deref())
                         .await
                         .unwrap_or_default();
-                    lyrics = match (&s.track.id, s.extras.has_lyrics) {
-                        (Some(id), true) => match client.lyrics(id, &storefront).await {
-                            Ok(l) if !l.is_empty() => Some(Arc::new(l)),
-                            Ok(_) => None,
-                            Err(e) => {
-                                tracing::debug!("cider: lyrics failed: {e}");
-                                None
-                            }
-                        },
-                        _ => None,
-                    };
                     queue_for = Some(s.track.id.clone());
                 }
+                let now = std::time::Instant::now();
+                if lyrics.want(&s.track.id, s.extras.has_lyrics, now)
+                    && let Some(id) = &s.track.id
+                {
+                    let r = client.lyrics(id, &storefront).await;
+                    lyrics.got(r, now);
+                }
                 s.extras.queue = queue.clone();
-                s.extras.lyrics = lyrics.clone();
+                s.extras.lyrics = lyrics.lines.clone();
                 Some(s)
             }
             None => {
+                failures += 1;
+                if failures < GONE_AFTER {
+                    tokio::select! {
+                        _ = tokio::time::sleep(interval) => {}
+                        _ = poke.notified() => {}
+                    }
+                    continue;
+                }
                 queue_for = None;
                 None
             }
@@ -474,6 +523,30 @@ mod tests {
         assert_eq!(lines[0].text, "first made-up line");
         assert_eq!(lines[1].text, "second & spanned line");
         assert_eq!(lines[1].end, Duration::from_millis(65_500));
+    }
+
+    #[test]
+    fn lyrics_fetch_retries_then_gives_up() {
+        let t0 = std::time::Instant::now();
+        let id = Some("1".to_string());
+        let mut f = LyricsFetch::default();
+        assert!(f.want(&id, true, t0));
+        f.got(Err(anyhow::anyhow!("slow")), t0);
+        assert!(!f.want(&id, true, t0 + Duration::from_secs(1)));
+        assert!(f.want(&id, true, t0 + LYRICS_RETRY));
+        for i in 1..LYRICS_TRIES {
+            f.got(Err(anyhow::anyhow!("slow")), t0 + LYRICS_RETRY * i);
+        }
+        assert!(!f.want(&id, true, t0 + Duration::from_secs(600)), "gives up after {LYRICS_TRIES}");
+        let other = Some("2".to_string());
+        assert!(f.want(&other, true, t0), "a new track starts over");
+        assert!(!f.want(&other, false, t0), "no lyrics flag, no fetch");
+        f.got(Ok(vec![LyricLine { start: Duration::ZERO, end: Duration::from_secs(1), text: "x".into() }]), t0);
+        assert!(f.lines.is_some() && !f.want(&other, true, t0 + Duration::from_secs(60)));
+        let mut empty = LyricsFetch::default();
+        empty.want(&id, true, t0);
+        empty.got(Ok(Vec::new()), t0);
+        assert!(!empty.want(&id, true, t0 + Duration::from_secs(60)), "empty lyrics aren't retried");
     }
 
     #[test]
