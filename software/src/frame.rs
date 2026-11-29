@@ -5,9 +5,9 @@ use serde::Deserialize;
 #[serde(try_from = "u16")]
 pub enum Rotation {
     R0,
-    #[default]
     R90,
     R180,
+    #[default]
     R270,
 }
 

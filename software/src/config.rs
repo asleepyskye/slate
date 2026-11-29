@@ -30,7 +30,7 @@ impl Default for Config {
             height: 720,
             fps: 30,
             quality: 80,
-            rotation: Rotation::R90,
+            rotation: Rotation::R270,
             font: "sans-serif".into(),
             grid: Grid::default(),
             theme: Theme::default(),
@@ -297,7 +297,7 @@ mod tests {
     fn default_config_is_valid() {
         let c = Config::parse(DEFAULT).unwrap();
         assert!(c.pages.len() >= 2);
-        assert_eq!(c.rotation, Rotation::R90);
+        assert_eq!(c.rotation, Rotation::R270);
     }
 
     #[test]

@@ -64,7 +64,35 @@ impl Decoder {
         if size == 0 || size > self.buf_size || input >= self.input_buffers.len() {
             return Err(EspError::from_infallible::<{ sys::ESP_ERR_INVALID_SIZE }>());
         }
-        let src = self.input_buffers[input];
+        self.decode_from(self.input_buffers[input], size, output_buffer, buffer_cap)
+    }
+
+    pub fn alloc_input(data: &[u8]) -> Result<*mut u8, EspError> {
+        unsafe {
+            let mut size = 0usize;
+            let buf = sys::jpeg_alloc_decoder_mem(
+                data.len(),
+                &sys::jpeg_decode_memory_alloc_cfg_t {
+                    buffer_direction:
+                        sys::jpeg_dec_buffer_alloc_direction_t_JPEG_DEC_ALLOC_INPUT_BUFFER,
+                },
+                &mut size,
+            ) as *mut u8;
+            if buf.is_null() || size < data.len() {
+                return Err(EspError::from_infallible::<{ sys::ESP_ERR_NO_MEM }>());
+            }
+            std::ptr::copy_nonoverlapping(data.as_ptr(), buf, data.len());
+            Ok(buf)
+        }
+    }
+
+    pub fn decode_from(
+        &self,
+        src: *mut u8,
+        size: usize,
+        output_buffer: *mut u8,
+        buffer_cap: usize,
+    ) -> Result<u32, EspError> {
         unsafe {
             let mut header = sys::jpeg_decode_picture_info_t::default();
             esp!(sys::jpeg_decoder_get_info(src, size as u32, &mut header))?;

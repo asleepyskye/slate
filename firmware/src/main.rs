@@ -17,12 +17,25 @@ mod usb;
 
 esp_idf_svc::sys::esp_app_desc!{}
 
+const SPLASH: &[u8] = include_bytes!("../assets/splash.jpg");
+const SPLASH_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn main() -> Result<(), EspError> {
     sys::link_patches();
     esp_idf_svc::log::EspLogger::initialize_default();
 
     let mut display = Display::new()?;
     let decoder = Decoder::new()?;
+
+    let splash = Decoder::alloc_input(SPLASH)?;
+    let show_splash = |display: &mut Display| {
+        if let Err(e) =
+            display.draw(|out, cap| decoder.decode_from(splash, SPLASH.len(), out, cap))
+        {
+            log::warn!("splash: {e}");
+        }
+    };
+    show_splash(&mut display);
 
     let (tx, rx) = sync_channel::<Event>(3);
     let (free_tx, free_rx) = sync_channel::<usize>(2);
@@ -41,14 +54,25 @@ fn main() -> Result<(), EspError> {
     std::thread::spawn(move || -> Result<(), EspError> {
         unsafe {
             let mut i2c_handle: sys::i2c_master_bus_handle_t = std::ptr::null_mut();
-            let bus_cfg = sys::i2c_master_bus_config_t {
-                i2c_port: sys::i2c_port_t_I2C_NUM_0 as i32,
-                sda_io_num: sys::gpio_num_t_GPIO_NUM_7,
-                scl_io_num: sys::gpio_num_t_GPIO_NUM_8,
-                glitch_ignore_cnt: 7,
-                ..Default::default()
-            };
-            sys::esp!(sys::i2c_new_master_bus(&bus_cfg, &mut i2c_handle))?;
+            let existing = (0..2).find(|&port| {
+                sys::i2c_master_get_bus_handle(port, &mut i2c_handle) == sys::ESP_OK
+            });
+            match existing {
+                Some(port) => log::info!("touch: reusing i2c bus on port {port}"),
+                None => {
+                    let bus_cfg = sys::i2c_master_bus_config_t {
+                        i2c_port: sys::i2c_port_t_I2C_NUM_0 as i32,
+                        sda_io_num: sys::gpio_num_t_GPIO_NUM_7,
+                        scl_io_num: sys::gpio_num_t_GPIO_NUM_8,
+                        __bindgen_anon_1: sys::i2c_master_bus_config_t__bindgen_ty_1 {
+                            clk_source: sys::soc_periph_i2c_clk_src_t_I2C_CLK_SRC_DEFAULT,
+                        },
+                        glitch_ignore_cnt: 7,
+                        ..Default::default()
+                    };
+                    sys::esp!(sys::i2c_new_master_bus(&bus_cfg, &mut i2c_handle))?;
+                }
+            }
 
             let mut addr: u16 = 0x5D;
             if sys::i2c_master_probe(i2c_handle, addr, 100) != sys::ESP_OK {
@@ -56,11 +80,15 @@ fn main() -> Result<(), EspError> {
                 sys::esp!(sys::i2c_master_probe(i2c_handle, addr, 100))?;
             }
 
-            let touch_io_cfg = sys::esp_lcd_panel_io_i2c_config_t {
+            let mut touch_io_cfg = sys::esp_lcd_panel_io_i2c_config_t {
                 dev_addr: addr as u32,
                 scl_speed_hz: 400000,
+                control_phase_bytes: 1,
+                dc_bit_offset: 0,
+                lcd_cmd_bits: 16,
                 ..Default::default()
             };
+            touch_io_cfg.flags.set_disable_control_phase(1);
 
             let mut touch_io: sys::esp_lcd_panel_io_handle_t = std::ptr::null_mut();
             sys::esp!(sys::esp_lcd_new_panel_io_i2c_v2(
@@ -144,7 +172,20 @@ fn main() -> Result<(), EspError> {
     let mut frames = 0u32;
     let mut busy = std::time::Duration::ZERO;
     let mut window = std::time::Instant::now();
-    for evt in rx {
+    let mut last_frame: Option<std::time::Instant> = None;
+    loop {
+        let evt = match rx.recv_timeout(std::time::Duration::from_millis(500)) {
+            Ok(evt) => evt,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if last_frame.is_some_and(|t| t.elapsed() > SPLASH_AFTER) {
+                    log::info!("no frames for {SPLASH_AFTER:?}, showing splash");
+                    show_splash(&mut display);
+                    last_frame = None;
+                }
+                continue;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         let start = std::time::Instant::now();
         match evt {
             FrameReady { buf, len, seq } => {
@@ -152,6 +193,7 @@ fn main() -> Result<(), EspError> {
                     log::warn!("frame {seq}: {e}");
                 }
                 let _ = free_tx.send(buf);
+                last_frame = Some(std::time::Instant::now());
             }
         }
         frames += 1;

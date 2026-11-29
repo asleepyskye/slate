@@ -80,44 +80,66 @@
               path = inp.self;
               export = true;
             };
-            crates.software = {
-              renameTo = "slate";
-              runtimeLibs = with pkgs; [
-                vulkan-loader
+            crates.software.export = false;
+          };
+
+          packages.default =
+            let
+              toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+              rustPlatform = pkgs.makeRustPlatform {
+                cargo = toolchain;
+                rustc = toolchain;
+              };
+            in
+            rustPlatform.buildRustPackage {
+              pname = "slate";
+              version = "0.1.0";
+              src = pkgs.lib.fileset.toSource {
+                root = ./.;
+                fileset = pkgs.lib.fileset.unions [
+                  ./Cargo.toml
+                  ./Cargo.lock
+                  ./lib
+                  ./software
+                  ./widgets
+                  ./plugin-api
+                ];
+              };
+              cargoLock = {
+                lockFile = ./Cargo.lock;
+                allowBuiltinFetchGit = true;
+              };
+              cargoBuildFlags = [
+                "-p"
+                "software"
+              ];
+              doCheck = false;
+              nativeBuildInputs = [
+                pkgs.pkg-config
+                pkgs.makeWrapper
+              ];
+              buildInputs = with pkgs; [
                 wayland
                 libxkbcommon
               ];
-              drvConfig.mkDerivation = {
-                nativeBuildInputs = [
-                  pkgs.pkg-config
-                  pkgs.makeWrapper
-                ];
-                buildInputs = with pkgs; [
-                  wayland
-                  libxkbcommon
-                ];
-                postInstall = ''
-                  wrapProgram $out/bin/slate \
-                    --suffix PATH : ${
-                      pkgs.lib.makeBinPath [
-                        pkgs.pipewire
-                        pkgs.wireplumber
-                      ]
-                    }
-                '';
-                meta.mainProgram = "slate";
-              };
-              depsDrvConfig.mkDerivation = {
-                nativeBuildInputs = [ pkgs.pkg-config ];
-                buildInputs = with pkgs; [
-                  wayland
-                  libxkbcommon
-                ];
-              };
+              postInstall = ''
+                wrapProgram $out/bin/slate \
+                  --prefix LD_LIBRARY_PATH : ${
+                    pkgs.lib.makeLibraryPath [
+                      pkgs.vulkan-loader
+                      pkgs.wayland
+                      pkgs.libxkbcommon
+                    ]
+                  } \
+                  --suffix PATH : ${
+                    pkgs.lib.makeBinPath [
+                      pkgs.pipewire
+                      pkgs.wireplumber
+                    ]
+                  }
+              '';
+              meta.mainProgram = "slate";
             };
-          };
-
-          packages.default = config.nci.outputs.software.packages.release;
           treefmt = {
             projectRootFile = "flake.nix";
             programs.nixfmt.enable = true;

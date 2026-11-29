@@ -5,6 +5,7 @@ mod deck;
 mod frame;
 mod plugins;
 mod services;
+mod splash;
 mod touch;
 mod usb;
 
@@ -26,9 +27,10 @@ struct Args {
     page: Option<usize>,
     usb: bool,
     taps: Vec<P>,
+    splash: Option<PathBuf>,
 }
 
-const HELP: &str = "slate [--config FILE] [--no-usb] [--png OUT.png [--frames N] [--page N] [--tap X,Y]...]";
+const HELP: &str = "slate [--config FILE] [--no-usb] [--png OUT.png [--frames N] [--page N] [--tap X,Y]...] [--splash OUT.jpg]";
 
 fn args() -> anyhow::Result<Args> {
     let mut a = Args {
@@ -38,6 +40,7 @@ fn args() -> anyhow::Result<Args> {
         page: None,
         usb: true,
         taps: Vec::new(),
+        splash: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -48,6 +51,7 @@ fn args() -> anyhow::Result<Args> {
             "--frames" => a.frames = val()?.parse()?,
             "--page" => a.page = Some(val()?.parse()?),
             "--no-usb" => a.usb = false,
+            "--splash" => a.splash = Some(val()?.into()),
             "--tap" => {
                 let v = val()?;
                 let (x, y) = v
@@ -109,6 +113,9 @@ fn main() -> anyhow::Result<()> {
     match &watched.path {
         Some(p) => eprintln!("config: {}", p.display()),
         None => eprintln!("config: built-in default"),
+    }
+    if let Some(out) = &a.splash {
+        return splash::render(&cfg, out);
     }
     let mut cfg = Arc::new(cfg);
 
