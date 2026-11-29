@@ -348,3 +348,26 @@ verify: drop a `.wasm` in the plugins dir and it shows up without rebuilding the
 - photo frame / screensaver after idle (also stops burn-in)
 - calendar agenda (ics / caldav)
 - tiny pet that reacts to cpu load :3
+
+---
+
+## next: smooth, quick transitions
+
+goal: page swipes, opening/closing fullscreen views and slider drags that feel instant (<50ms touch-to-photon) and move at 60 fps.
+
+### where the time goes today
+
+touch poll (10ms) → usb → host gesture → gpui render (~2.5ms) → rotate + dither + jpeg (~7ms) → usb bulk (~150-250kb) → hw jpeg decode → flip on the next vsync. the panel runs at ~55 Hz in 565 mode and ~38 Hz in the new 888 mode; the host currently draws at most 30 fps.
+
+### steps
+
+1. **measure first.** stamp each frame with a sequence number and a host timestamp in `Frame.flags`/metadata, have the firmware log decode + flip times and echo the last shown seq back with touch reports. that gives real touch-to-photon numbers instead of guesses
+2. **host animation clock.** run the frame loop at 60 fps while anything is animating, and drop back to on-change when idle. use gpui's `with_animation` + easing for opacity/offset, driven by the existing `advance_clock`. animations: page slide (follow the finger during a drag, spring to the page on release), fullscreen open/close (scale + fade from the tile's rect), slider fills, press highlight fade
+3. **follow the finger.** for page swipes, render the drag offset live instead of waiting for the swipe to finish. this matters more for perceived speed than raw fps
+4. **cheaper frames while animating.** drop jpeg quality to ~75 during motion and go back to q90 for the settled frame. dither only the settled frame. a pipelined encoder (render frame n+1 while n encodes) keeps render and encode overlapped
+5. **firmware pacing.** decode into the back buffer and flip on vsync (`on_refresh_done` callback) instead of immediately, so there's no tearing mid-transition. drop stale frames if a newer one is already queued
+6. **panel refresh.** 888 at 60 Hz needs ~1.5 Gbit/s over 2 lanes: try `lane_bit_rate_mbps = 1000` with a ~62 MHz dpi clock. if the hx8394 won't take it, keep 565 + dither for 60 Hz, or accept ~38 Hz in 888
+7. **partial updates.** implement `DirectFrame` (dirty rect → small jpeg → ppa blit into the framebuffer) for slider drags and progress bars, where only a small area changes
+8. **device-side transitions, if 1-7 aren't enough.** cache the current and next full frames on the device and let the p4's ppa do the slide/fade at panel rate, so animations stop depending on usb + jpeg per frame
+
+verify: the latency numbers from step 1 before and after each step; a target of <50ms touch-to-photon and no dropped frames during a page slide.
