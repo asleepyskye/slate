@@ -5,6 +5,17 @@ use esp_idf_svc::sys::{
     i2c_master_probe, i2c_port_t_I2C_NUM_0, rs_cache_flags_RS_CACHE_MSYNC_FLAG_DIR_C2M,
 };
 
+static REFRESHES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+unsafe extern "C" fn on_refresh_done(
+    _panel: sys::esp_lcd_panel_handle_t,
+    _edata: *mut sys::esp_lcd_dpi_panel_event_data_t,
+    _ctx: *mut core::ffi::c_void,
+) -> bool {
+    REFRESHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    false
+}
+
 // todo: ...fix all of this
 // we make a lot of assumptions here
 pub struct Display {
@@ -14,6 +25,7 @@ pub struct Display {
     _ldo: sys::esp_ldo_channel_handle_t,
     fbs: [*mut core::ffi::c_void; 2],
     front: usize,
+    flip_mark: u32,
 }
 
 impl Display {
@@ -40,7 +52,7 @@ impl Display {
                 bus_id: 0,
                 num_data_lanes: 2,
                 phy_clk_src: 0,
-                lane_bit_rate_mbps: 700,
+                lane_bit_rate_mbps: if cfg!(feature = "rgb565") { 700 } else { 1000 },
                 ..Default::default()
             };
             esp!(sys::esp_lcd_new_dsi_bus(&bus_cfg, &mut mipi_dsi_bus))?;
@@ -66,7 +78,7 @@ impl Display {
                 dpi_cfg.pixel_format = sys::lcd_color_rgb_pixel_format_t_LCD_COLOR_PIXEL_FORMAT_RGB888;
                 dpi_cfg.in_color_format = sys::lcd_color_format_t_LCD_COLOR_FMT_RGB888;
                 dpi_cfg.out_color_format = sys::lcd_color_format_t_LCD_COLOR_FMT_RGB888;
-                dpi_cfg.dpi_clock_freq_mhz = 40;
+                dpi_cfg.dpi_clock_freq_mhz = 60;
             }
             let mut vendor_cfg = sys::hx8394_vendor_config_t {
                 init_cmds: std::ptr::null(),
@@ -102,6 +114,16 @@ impl Display {
                 &mut fbs[1]
             ))?;
 
+            let cbs = sys::esp_lcd_dpi_panel_event_callbacks_t {
+                on_color_trans_done: None,
+                on_refresh_done: Some(on_refresh_done),
+            };
+            esp!(sys::esp_lcd_dpi_panel_register_event_callbacks(
+                panel_handle,
+                &cbs,
+                std::ptr::null_mut()
+            ))?;
+
             Ok(Display {
                 panel: panel_handle,
                 io: mipi_dbi_io,
@@ -109,8 +131,13 @@ impl Display {
                 _ldo: ldo_mipi_phy,
                 fbs,
                 front: 0,
+                flip_mark: 0,
             })
         }
+    }
+
+    pub fn refreshes() -> u32 {
+        REFRESHES.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn draw<F, T>(&mut self, f: F) -> Result<T, EspError>
@@ -119,6 +146,12 @@ impl Display {
     {
         let back = 1 - self.front;
         let fb = self.fbs[back];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(60);
+        while REFRESHES.load(std::sync::atomic::Ordering::Relaxed) == self.flip_mark
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         let size = Display::WIDTH * Display::HEIGHT * Display::BYTES_PER_PIXEL;
         unsafe {
             let output = f(fb as *mut u8, size)?;
@@ -136,6 +169,7 @@ impl Display {
                 fb
             ))?;
             self.front = back;
+            self.flip_mark = REFRESHES.load(std::sync::atomic::Ordering::Relaxed);
             Ok(output)
         }
     }

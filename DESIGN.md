@@ -407,7 +407,13 @@ the presentation angle is how llms are hurting open source. these are the things
 - the new integer dither had a systematic +4 brightness bias. a test written earlier (by the same model) caught it, which is the good case
 - the first resource measurement after "optimising" showed cpu going **up** (17.8%) from a transient burst nobody could explain. a less careful run would have reported whichever number looked best
 
-### 6.15 the other side, for honesty
+### 6.15 shipping changes to hardware nobody is looking at
+
+- the "smoothness" firmware raised the mipi lane rate to 1000 Mbit/s and the pixel clock to 60 MHz for 60 Hz in 24-bit colour. it was flashed to the real board; the serial log shows a clean boot, but whether the panel actually displays correctly at that timing is only known to the human looking at it
+- the claimed fix for "lyrics freeze every ~10 seconds" (ignoring position reports that differ by <1.5s from the prediction) is a hypothesis. cider was paused during the session, and starting playback would have been acting on the human's player, so the cause was never observed. a confident commit message would hide that
+- the lyrics rewrapping bug came from the model's own earlier design (animating font size). the first "fix" then introduced a new bug (two-line lyrics cut in half by flex shrinking) that only showed up because the model rendered and looked at the result
+
+### 6.16 the other side, for honesty
 
 things in this session that open source arguably benefits from:
 

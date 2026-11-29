@@ -90,6 +90,22 @@ impl Position {
     }
 }
 
+pub const POSITION_JITTER: Duration = Duration::from_millis(1500);
+
+pub fn smooth_position(old: Option<&Position>, new: Position, same_track: bool) -> Position {
+    let Some(old) = old else { return new };
+    if !(same_track && old.playing && new.playing && (old.rate - new.rate).abs() < 1e-3) {
+        return new;
+    }
+    let predicted = old.now(None);
+    let diff = if predicted > new.pos {
+        predicted - new.pos
+    } else {
+        new.pos - predicted
+    };
+    if diff < POSITION_JITTER { *old } else { new }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Caps {
     pub play: bool,
@@ -269,6 +285,20 @@ mod tests {
 
         p.rate = 2.0;
         assert!(p.now(None) >= Duration::from_secs(40));
+    }
+
+    #[test]
+    fn small_position_reports_dont_reset_playback() {
+        let mut old = Position::new(Duration::from_secs(10), 1.0, true);
+        old.at -= Duration::from_secs(5);
+        let lagging = Position::new(Duration::from_millis(14_400), 1.0, true);
+        assert_eq!(smooth_position(Some(&old), lagging, true), old);
+        let seek = Position::new(Duration::from_secs(60), 1.0, true);
+        assert_eq!(smooth_position(Some(&old), seek, true), seek);
+        assert_eq!(smooth_position(Some(&old), lagging, false), lagging);
+        let paused = Position::new(Duration::from_millis(14_400), 1.0, false);
+        assert_eq!(smooth_position(Some(&old), paused, true), paused);
+        assert_eq!(smooth_position(None, lagging, true), lagging);
     }
 
     #[test]

@@ -198,7 +198,15 @@ impl Core {
         match e {
             mpris::Event::Upsert { name, player } => {
                 let playing = player.status == Status::Playing;
-                let position = Position::new(player.position, player.rate, playing);
+                let old = self.players.get(&name);
+                let same_track = old.is_some_and(|o| {
+                    o.player.track.id == player.track.id && o.player.track.title == player.track.title
+                });
+                let position = smooth_position(
+                    old.map(|o| &o.position),
+                    Position::new(player.position, player.rate, playing),
+                    same_track,
+                );
                 let last_active = match self.players.get(&name) {
                     Some(old) if old.player.status == Status::Playing || !playing => {
                         old.last_active
@@ -237,8 +245,14 @@ impl Core {
                 _ if snap.playing => Instant::now(),
                 _ => self.epoch,
             };
+            let old = self.cider_snap.as_ref();
+            let same_track = old.is_some_and(|o| o.snap.track.id == snap.track.id);
             CiderEntry {
-                position: Position::new(snap.position, 1.0, snap.playing),
+                position: smooth_position(
+                    old.map(|o| &o.position),
+                    Position::new(snap.position, 1.0, snap.playing),
+                    same_track,
+                ),
                 snap,
                 last_active,
             }

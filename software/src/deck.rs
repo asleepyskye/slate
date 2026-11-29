@@ -1724,63 +1724,65 @@ impl Deck {
     }
 
     fn lyrics_panel(&self, r: Rect, accent: u32) -> AnyElement {
-        const BIG: f32 = 48.0;
-        const SMALL: f32 = 30.0;
-        const GAP: f32 = 18.0;
+        const SIZE: f32 = 40.0;
+        const LINE_H: f32 = SIZE * 1.2;
+        const GAP: f32 = 22.0;
         let c = self.colors;
         let lines = self.lyrics().unwrap_or_default();
         let cur = self.lyric_line;
         let t = self.lyric_anim().unwrap_or(1.0);
         let anchor = cur.unwrap_or(0) as isize;
+        let text_at = |idx: isize| -> String {
+            (idx >= 0)
+                .then(|| lines.get(idx as usize))
+                .flatten()
+                .map(|l| l.text.clone())
+                .unwrap_or_default()
+        };
+        let wrapped = |text: &str| -> f32 {
+            let per_line = (r.w / (SIZE * 0.52)).max(1.0);
+            ((text.chars().count() as f32 / per_line).ceil().clamp(1.0, 2.0)) * LINE_H
+        };
         let rows: Vec<AnyElement> = (-2isize..=5)
             .map(|d| {
-                let idx = anchor + d;
-                let text = (idx >= 0)
-                    .then(|| lines.get(idx as usize))
-                    .flatten()
-                    .map(|l| l.text.clone())
-                    .unwrap_or_default();
                 let rest = match d.abs() {
-                    1 => 0.5,
-                    2 => 0.32,
-                    _ => 0.2,
+                    1 => 0.42,
+                    2 => 0.26,
+                    _ => 0.16,
                 };
-                let (size, fade, bold) = match (d, cur.is_some()) {
-                    (0, true) => (lerp(SMALL, BIG, t), lerp(0.5, 1.0, t), true),
-                    (-1, true) => (lerp(BIG, SMALL, t), lerp(1.0, 0.5, t), t < 0.5),
-                    _ => (SMALL, rest, false),
+                let fade = match (d, cur.is_some()) {
+                    (0, true) => lerp(0.42, 1.0, t),
+                    (-1, true) => lerp(1.0, 0.42, t),
+                    _ => rest,
                 };
-                let row = div()
-                    .text_size(px(size))
-                    .line_height(px(size * 1.22))
-                    .text_color(if fade >= 0.999 { rgb(c.text).into() } else { alpha(c.text, fade) })
-                    .line_clamp(2)
-                    .child(text);
-                if bold {
-                    row.font_weight(FontWeight::BOLD).into_any_element()
-                } else {
-                    row.into_any_element()
-                }
+                div()
+                    .flex_none()
+                    .text_size(px(SIZE))
+                    .line_height(px(LINE_H))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(alpha(c.text, fade))
+                    .child(text_at(anchor + d))
+                    .into_any_element()
             })
             .collect();
-        let shift = (1.0 - t) * (SMALL * 1.22 + GAP);
+        let shift = (1.0 - t) * (wrapped(&text_at(anchor - 1)) + GAP);
+        let above = wrapped(&text_at(anchor - 2)) + wrapped(&text_at(anchor - 1)) + 2.0 * GAP;
+        let top = r.h * 0.34 - above + shift;
         at(r)
             .overflow_hidden()
             .child(
                 div()
                     .absolute()
                     .left_0()
-                    .top(px(shift))
+                    .top(px(top))
                     .w_full()
-                    .h_full()
                     .flex()
                     .flex_col()
-                    .justify_center()
                     .gap(px(GAP))
+                    .children(rows)
                     .children((cur.is_none()).then(|| {
                         div().text_size(px(36.0)).text_color(rgb(accent)).child("♪")
-                    }))
-                    .children(rows),
+                    })),
             )
             .into_any_element()
     }

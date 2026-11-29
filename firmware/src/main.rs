@@ -186,9 +186,19 @@ fn main() -> Result<(), EspError> {
     let mut busy = std::time::Duration::ZERO;
     let mut window = std::time::Instant::now();
     let mut last_frame: Option<std::time::Instant> = None;
+    let mut dropped = 0u32;
+    let mut refresh_mark = Display::refreshes();
     loop {
         let evt = match rx.recv_timeout(std::time::Duration::from_millis(500)) {
-            Ok(evt) => evt,
+            Ok(mut evt) => {
+                while let Ok(newer) = rx.try_recv() {
+                    let FrameReady { buf, .. } = evt;
+                    let _ = free_tx.send(buf);
+                    dropped += 1;
+                    evt = newer;
+                }
+                evt
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 if last_frame.is_some_and(|t| t.elapsed() > SPLASH_AFTER) {
                     log::info!("no frames for {SPLASH_AFTER:?}, showing splash");
@@ -212,10 +222,14 @@ fn main() -> Result<(), EspError> {
         frames += 1;
         busy += start.elapsed();
         if window.elapsed() >= std::time::Duration::from_secs(1) {
+            let refreshes = Display::refreshes();
             log::info!(
-                "{frames} fps, {:?} avg decode+flip",
-                busy / frames.max(1)
+                "{frames} fps, {:?} avg decode+flip, {dropped} stale dropped, panel {} Hz",
+                busy / frames.max(1),
+                refreshes.wrapping_sub(refresh_mark)
             );
+            refresh_mark = refreshes;
+            dropped = 0;
             frames = 0;
             busy = std::time::Duration::ZERO;
             window = std::time::Instant::now();
