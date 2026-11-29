@@ -36,23 +36,15 @@
           ...
         }:
         let
-          esp-idf =
-            (pkgs.esp-idf-full.override {
-              rev = "v6.1";
-              sha256 = "sha256-6+mPhof81Yrre8CFar33ufzmPHedSnVfTG5G9A6MbYM=";
-              toolsToInclude = [
-                "riscv32-esp-elf"
-                "openocd-esp32"
-                "esp-rom-elfs"
-                "esp-clang"
-              ];
-              extraPythonPackages = ps: [ ps.rich-click ];
-            }).overrideAttrs
-              (old: {
-                postPatch = (old.postPatch or "") + ''
-                  sed -i '/^esp-idf-sbom$/d; /^idf_drivers_gdb$/d' tools/requirements/requirements.core.txt
-                '';
-              });
+          esp-idf = pkgs.esp-idf-full.override {
+            rev = "v5.5.2";
+            toolsToInclude = [
+              "riscv32-esp-elf"
+              "openocd-esp32"
+              "esp-rom-elfs"
+              "esp-clang"
+            ];
+          };
         in
         {
           _module.args.pkgs = import inp.nixpkgs {
@@ -101,7 +93,7 @@
               export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath [ pkgs.wayland pkgs.libxkbcommon pkgs.libGL ]}:$LD_LIBRARY_PATH
               export LIBCLANG_PATH="${pkgs.libclang.lib}/lib"
               export ESP_IDF_TOOLS_INSTALL_DIR=fromenv
-              export ESP_IDF_VERSION=6.1
+              export ESP_IDF_VERSION=5.5.2
               export MCU=esp32p4
             '';
           };
