@@ -5,6 +5,7 @@ members = [
     "lib",
     "widgets/media",
     "widgets/sysstats",
+    "widgets/audio",
 ]
 
 [workspace.dependencies]

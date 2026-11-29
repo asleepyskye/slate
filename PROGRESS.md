@@ -19,12 +19,12 @@ running log so work can be picked back up. newest at the bottom of each section.
 - [ ] 5a media: **not verified against a live cider yet** (cider wasn't running). to check: open cider, `CIDER_TOKEN=... cargo run -p media --example watch`, then try p/n/l/a
 - [x] 5b sysstats: done (`widgets/sysstats`): cpu/mem/load/temps/net/disk/amdgpu/top procs + history rings + `watch` example. 12 tests pass, numbers checked against `free`/`nproc`/`/proc/loadavg`/sysfs on sylveon
 - [ ] 5b sysstats: nvidia via nvml (feature-gated), skipped since sylveon is amd
-- [ ] 5c audio: crate scaffold, pw-dump parser, monitor loop, wpctl commands, watch example, tests
+- [x] 5c audio: done (`widgets/audio`): `pw-dump --monitor` reader (auto-restarts), graph → mixer model, `wpctl` runner (serialised), 50ms volume coalescing, optimistic overrides that expire, `watch` example. 4 graph tests on a real capture + 2 runtime tests with fake binaries. live read-only run matches `wpctl status`
 - [ ] phase 1 firmware fixes (can't be hardware-tested from here, compile-check only)
 
 ## next up
 
-5c audio crate (`widgets/audio`).
+write DESIGN.md (decisions + presentation notes), then phase 1 firmware fixes (compile-check only).
 
 ## log
 
@@ -43,3 +43,8 @@ running log so work can be picked back up. newest at the bottom of each section.
   - sampling runs on its own std thread and stops by itself once every `watch::Receiver` is dropped
   - process names: nix wrappers show up as `.foo-wrapped` (cut to 15 chars, e.g. `.tailscaled-wra`), unwrapped back to `foo`
   - plan changed `gpu: Option<Gpu>` → `gpus: Vec<Gpu>`
+- 2026-11-29: audio notes:
+  - node volume lives in `info.params.Props[i].channelVolumes` (the first Props entry that has it); display volume = cube root of the linear average, checked against `wpctl get-volume` (0.013026 → 0.24)
+  - `pw-dump --monitor` re-prints the whole object on every change; removals are `{"id": N, "info": null}`; the `default` metadata is merged by key (null value = unset)
+  - fixtures come from a real capture on sylveon while `pw-play` played 2s of silence at volume 0 (the only thing that touched the real audio graph); the mute + default-switch batches are hand-edited copies of real objects
+  - stream → sink routing isn't tracked yet (would need links or `target.object`)
