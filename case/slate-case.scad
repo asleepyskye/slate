@@ -14,7 +14,7 @@ inner_holes = [[51.5, 11.9], [109.5, 11.9], [51.5, 60.9], [109.5, 60.9]];
 depth = 14;
 wall = 2.0;
 floor_t = 2.0;
-chamfer = 3;
+round_r = 7;
 fit = 0.2;
 m25_clear = 2.8;
 m25_head = 4.8;
@@ -40,11 +40,12 @@ bo_usb_over = 1.36;
 bo_pilot = 2.1;
 
 /* [hidden usb-c pocket] */
-pocket_x = 40.5;
-pocket_len = 30;
-pocket_wall = 1.2;
-plug_w = 13.4;
-plug_t = 7.4;
+pocket_x = 39.5;
+pocket_len = 34;
+pocket_wall = 1.6;
+pocket_bevel = 1.2;
+plug_w = 15;
+plug_t = 8.6;
 rec_z = 3.8;
 
 /* [debug port + cover] */
@@ -83,18 +84,26 @@ module slab(inset, z0, z1) {
     translate([0, 0, z0]) linear_extrude(z1 - z0) rrect(scr_w, scr_h, scr_r, inset);
 }
 
+function edge_profile(r) = concat(
+    [[2 * r * (1 - sin(45)), 0, 45]],
+    [for (a = [45 : 5 : 90]) [r - r * sin(a), r - r * cos(a), a]]
+);
+
 module shell_outer() {
     hull() {
-        slab(fit + chamfer, 0, eps);
-        slab(fit, chamfer, depth);
+        for (p = edge_profile(round_r)) slab(fit + p[0], p[1], p[1] + eps);
+        slab(fit, round_r, depth);
     }
 }
 
 module shell_inner() {
-    k = wall * sqrt(2);
-    hull() {
-        slab(fit + chamfer - floor_t + k, floor_t, floor_t + eps);
-        slab(fit + wall, chamfer + k - wall, depth + 1);
+    intersection() {
+        hull() {
+            for (p = edge_profile(round_r))
+                slab(fit + p[0] + wall * sin(p[2]), p[1] + wall * cos(p[2]), p[1] + wall * cos(p[2]) + eps);
+            slab(fit + wall, round_r, depth + 1);
+        }
+        translate([-1, -1, floor_t]) cube([scr_w + 2, scr_h + 2, depth]);
     }
 }
 
@@ -128,7 +137,8 @@ module screen_screw(p) {
 }
 
 module stadium(w, h) {
-    offset(r = h / 2 - 0.01) offset(delta = -(h / 2 - 0.01)) square([w, h], center = true);
+    r = min(w, h) / 2 - 0.01;
+    offset(r = r) offset(delta = -r) square([w, h], center = true);
 }
 
 module port(x_wall, y, z) {
@@ -147,12 +157,17 @@ module pocket_housing() {
 
 module pocket_cut() {
     translate([pocket_x - plug_w / 2, -5, -1]) cube([plug_w, pocket_len + 5, pocket_top + 1]);
+    hull() {
+        translate([pocket_x - plug_w / 2 - pocket_bevel, -5, -1])
+            cube([plug_w + 2 * pocket_bevel, pocket_len + 5 + pocket_bevel, 1 + eps]);
+        translate([pocket_x - plug_w / 2, -5, pocket_bevel]) cube([plug_w, pocket_len + 5, eps]);
+    }
     translate([pocket_x - 4.9, pocket_len - 1, rec_z - 2]) cube([9.8, pocket_wall + 2, 4]);
 }
 
 module vent_slots() {
     for (i = [0 : 3])
-        translate([pico_x0 + 3 + i * 7.5, pico_y + 3, -1])
+        translate([pico_x0 + 8 + i * 7.5, pico_y + 3, -1])
             hull() {
                 cylinder(d = 3, h = floor_t + 2);
                 translate([0, pico_w - 6, 0]) cylinder(d = 3, h = floor_t + 2);
@@ -223,14 +238,14 @@ module stand() {
         intersection() {
             rotate([90, 0, 90])
                 linear_extrude(stand_w)
-                    polygon([
+                    offset(r = 1.2) offset(delta = -1.2) offset(r = -1.5) offset(delta = 1.5) polygon([
                         [0, 0], [by, 0], [by, top_back[1]], top_back,
                         dev_pt(stand_lip, dev_t / 2, y0, z0), dev_pt(stand_lip, 0, y0, z0),
                         front, [0, front[1]]
                     ]);
             hull()
-                for (x = [3, stand_w - 3], y = [3, by - 3])
-                    translate([x, y, 0]) cylinder(r = 3, h = 200);
+                for (x = [8, stand_w - 8], y = [8, by - 8])
+                    translate([x, y, 0]) cylinder(r = 8, h = 200);
         }
         translate([-10, 0, 0]) device_slab(stand_clear);
         multmatrix([
@@ -239,7 +254,7 @@ module stand() {
             [0, sin(tilt), -cos(tilt), z0],
             [0, 0, 0, 1]
         ])
-            translate([stand_arm, stand_open_from, dev_t - 1]) cube([stand_w - 2 * stand_arm, 200, 100]);
+            translate([stand_arm, stand_open_from, dev_t - 1]) linear_extrude(100) rrect(stand_w - 2 * stand_arm, 200, 6);
         multmatrix([
             [1, 0, 0, 0],
             [0, cos(tilt), sin(tilt), y0],
@@ -247,7 +262,7 @@ module stand() {
             [0, 0, 0, 1]
         ]) {
             cx = pocket_x - (scr_w - stand_w) / 2;
-            translate([cx - plug_w / 2 - 2, -60, dev_t - pocket_top - 1]) cube([plug_w + 4, 60 + stand_open_from + 1, 100]);
+            translate([cx - plug_w / 2 - 2, -60, dev_t - pocket_top - 1]) linear_extrude(100) rrect(plug_w + 4, 60 + stand_open_from + 7, 3);
         }
         for (x = [12, stand_w - 12], y = [8, by - 8])
             translate([x, y, -eps]) cylinder(d = 8.4, h = 1.2);

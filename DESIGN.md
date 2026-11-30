@@ -307,6 +307,7 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 - **what:** `case/`, parametric openscad: a back shell that screws onto the screen's own standoffs, a 60° desk stand, a fit-test plate, and a push-in cover for the P4-Pico's debug usb-c
 - **v2 (asked for):** the main usb-c sits in a pocket in the back, like a stream deck. the breakout is mounted upside down above the pocket's end so the plug lies flat and flush with the back, and the cable leaves through a slot in the stand. the shell went from 20 to 14 mm deep (19.6 mm overall with the screen)
 - **sources:** the screen's dimension pdf (standoff positions, the back board's 2.2 mm step, the dsi connector at the left edge of the back board) and the P4-Pico's size image (outline, hole spacing, connector layout). the agent's subagent couldn't read either (they're images); the main session read them itself
+- **v3 (asked for):** the debug port hole was missing from v2 (see 6.25), the pocket got roomier (15 × 8.6 mm, 34 mm long, bevelled edges), the back edge became a 7 mm round that starts as a 45° bevel so it still prints without supports, and the stand's corners and cut-outs were rounded
 - **assumed:** P4-Pico component heights (tallest ≈ 3.4 mm), usb-c plug moulding ≤ 13 × 7 mm, which way the human meant "the flex cable pointing up from the pico" (read as: towards the screen, P4-Pico unchanged). nothing has been printed or test-fitted
 
 ## 4. what's verified and what isn't
@@ -583,6 +584,7 @@ the presentation angle is how llms are hurting open source. these are the things
 
 - the case was designed without anyone measuring a part. positions came from a dimension pdf and an image of the board, read by the model; component heights were assumed. the first version even had to *estimate* the P4-Pico's hole spacing from pixels
 - the cost of a wrong guess isn't a failing test, it's an hour of printing and a bag of plastic. that cost lands on the human. the fit-test plate exists because of that, but it can't check heights, cable bends or how a real usb-c plug sits in the pocket
+- v2 shipped **without the debug port hole**, and the model's own summary said it was there. a helper it factored out (`stadium(w, h)`) took its rounding radius from the second argument. the port passed its short side first, so the shape collapsed to nothing, and openscad silently subtracts nothing. the renders it checked happened not to show that wall straight on. the human spotted it from the preview
 - one request was ambiguous ("the flex cable of the display pointing up from the pico"). the model picked a reading, said which one in the case readme, and kept going instead of asking. that's faster, and it's also how a wrong assumption ends up printed
 
 ### 6.26 the other side, for honesty

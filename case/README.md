@@ -15,7 +15,7 @@ a back shell that screws onto the screen, plus a desk stand. the usb-c cable plu
 | `stl/stand.stl` | stand, leans the screen back at 60° | flat side down (as exported), no supports |
 | `stl/cap.stl` | push-in cover for the P4-Pico's debug usb-c hole | flange down |
 
-0.2 mm layers, 3 walls, 15–20 % infill is plenty. PETG or PLA. the back shell's outer chamfer and the stand's ramps stay at or under 45°, and the vent slots, label, cable pocket and screw counterbores are on the bed side, so nothing needs supports. the pocket's roof is a 13.4 mm bridge, which any printer handles.
+0.2 mm layers, 3 walls, 15–20 % infill is plenty. PETG or PLA. the back shell's outer chamfer and the stand's ramps stay at or under 45°, and the vent slots, label, cable pocket and screw counterbores are on the bed side, so nothing needs supports. the pocket's roof is a 15 mm bridge, which any printer handles. the back edge is a 7 mm round that starts as a 45° bevel at the bed, so it prints without supports too.
 
 ## hardware
 
@@ -29,7 +29,7 @@ a back shell that screws onto the screen, plus a desk stand. the usb-c cable plu
 - screen: waveshare **5-DSI-TOUCH-A** (sku 31669): 129 × 72.8 mm, R4 corners, 5.6 mm thick at the edge, M2.5 standoffs sticking out 5 mm
 - board: waveshare **ESP32-P4-Pico** (sku 32101): 57.3 × 21 mm
 - breakout: adafruit usb-c breakout (the drawing in this folder): 12.7 × 21.59 mm, holes 16.51 mm apart
-- cable: a usb-c plug whose moulded part is at most about 13 × 7 mm (most are 12 × 6.5)
+- cable: a usb-c plug whose moulded part is at most about 14.5 × 8.5 mm (most are 12 × 6.5)
 
 ## layout (looking at the screen from the front)
 
@@ -81,9 +81,10 @@ the useful parameters:
 | `scr_standoff` | 5 | standoff length. the screw bosses stop just short of it |
 | `pico_holes` | [54.08, 17.78] | P4-Pico hole spacing |
 | `pico_standoff` | 2.5 | raise this if your P4-Pico has pin headers soldered on (and raise `depth` with it) |
-| `pocket_x` | 40.5 | where the cable pocket sits, left to right (seen from the front) |
-| `pocket_len` | 30 | how far up the back the usb-c sits, i.e. how long a plug fits flat in the pocket |
-| `plug_w`, `plug_t` | 13.4, 7.4 | pocket size; widen it if your cable's plug is chunkier |
+| `pocket_x` | 39.5 | where the cable pocket sits, left to right (seen from the front) |
+| `pocket_len` | 34 | how far up the back the usb-c sits, i.e. how long a plug fits flat in the pocket |
+| `plug_w`, `plug_t` | 15, 8.6 | pocket size; widen it if your cable's plug is chunkier |
+| `round_r` | 7 | radius of the rounded back edge |
 | `cap_fit` | 0.1 | how much smaller than the hole the cover's peg is, per side |
 | `tilt` | 60 | screen angle on the stand, from the desk |
 | `stand_w` | 96 | stand width |
