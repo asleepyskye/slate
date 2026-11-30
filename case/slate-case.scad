@@ -27,7 +27,11 @@ pico_l = 57.3;
 pico_w = 21.0;
 pico_holes = [54.08, 17.78];
 pico_usb_over = 1.66;
-pico_standoff = 2.5;
+pico_standoff = 1.4;
+sd_from = 7;
+sd_to = 19;
+sd_w = 15;
+sd_pocket = 0.75;
 pico_y = 25.9;
 pico_pilot = 1.25;
 pico_gap = 0.3;
@@ -196,6 +200,8 @@ module back() {
         for (p = pico_hole_pts()) translate([p[0], p[1], floor_t * 0.3]) cylinder(d = pico_pilot, h = 20);
         for (p = bo_hole_pts()) translate([p[0], p[1], floor_t * 0.5]) cylinder(d = bo_pilot, h = 20);
         pocket_cut();
+        translate([pico_x1 - sd_to, pico_y + (pico_w - sd_w) / 2, floor_t - sd_pocket])
+            linear_extrude(sd_pocket + eps) rrect(sd_to - sd_from, sd_w, 1.5);
         if (vents) vent_slots();
         if (label != "") back_label();
     }
@@ -268,6 +274,7 @@ module screen_dummy() {
 module pico_dummy() {
     color("darkslategray") translate([pico_x0, pico_y, pico_z]) cube([pico_l, pico_w, pcb_t]);
     color("silver") translate([pico_x1 - 7, pico_y + 6.03, pico_z + pcb_t]) cube([7 + pico_usb_over, 8.94, 3.26]);
+    color("silver") translate([pico_x1 - 16.5, pico_y + (pico_w - 12) / 2, pico_z - 1.9]) cube([6.9, 12, 1.9]);
 }
 
 module breakout_dummy() {

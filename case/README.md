@@ -19,7 +19,7 @@ a back shell that screws onto the screen, plus a desk stand. the usb-c cable plu
 ## hardware
 
 - 4× **M2.5×10** screws into the screen's 4 corner standoffs (socket or pan head, head ≤ 4.6 mm)
-- 4× **M1.6×5** self-tapping screws for the P4-Pico (M2 doesn't fit through its holes)
+- 4× **M1.6×4** self-tapping screws for the P4-Pico (M2 doesn't fit through its holes)
 - 2× **M2.5×5** self-tapping screws for the usb-c breakout
 - optional: 4× 8 mm rubber feet (the stand has 1 mm recesses for them)
 
@@ -53,9 +53,10 @@ leave CC1/CC2 alone: the breakout already has the 5.1 k pull-downs that make a u
 
 ## assembly
 
-1. screw the breakout on **upside down** (components towards the back of the case) onto its 2 bosses, so its usb-c pokes through the opening at the top of the pocket. then the P4-Pico, usb-c against the right wall
-2. wire the breakout to the P4-Pico, plug in the DSI ribbon (and the screen's power lead if you use it)
-3. put the shell on the screen's back and screw the M2.5s in from the outside
+1. desolder the P4-Pico's white 2-pin speaker plug (on its underside, at the 4-pin usb end). the board sits low to give the display ribbon room, and that plug is too tall for it
+2. screw the breakout on **upside down** (components towards the back of the case) onto its 2 bosses, so its usb-c pokes through the opening at the top of the pocket. then the P4-Pico, usb-c against the right wall
+3. wire the breakout to the P4-Pico, plug in the DSI ribbon (and the screen's power lead if you use it)
+4. put the shell on the screen's back and screw the M2.5s in from the outside
 
 the shell screws to the screen's 4 corner standoffs (117 × 61 mm). the 4 inner raspberry-pi-pattern standoffs (58 × 49 mm) just rest on solid pads inside, so the back has no holes there. `inner_screws = true` puts those holes back.
 
@@ -75,11 +76,12 @@ the useful parameters:
 
 | parameter | default | what |
 |---|---|---|
-| `depth` | 14 | shell depth. the P4-Pico + connectors reach about 9.5 mm, the screen's back board comes 2.2 mm in from the other side, and its standoffs 5 mm |
+| `depth` | 14 | shell depth. the P4-Pico + connectors reach about 8.4 mm, the screen's back board comes 2.2 mm in from the other side, and its standoffs 5 mm |
 | `fit` | 0.2 | how much smaller than the screen the shell is per side, so it doesn't stick out |
 | `scr_standoff` | 5 | standoff length. the screw bosses stop just short of it |
 | `pico_holes` | [54.08, 17.78] | P4-Pico hole spacing |
-| `pico_standoff` | 2.5 | raise this if your P4-Pico has pin headers soldered on (and raise `depth` with it) |
+| `pico_standoff` | 1.4 | how far the P4-Pico sits above the floor. low so the display ribbon has room to bend; needs the speaker plug removed |
+| `sd_from`, `sd_to`, `sd_w`, `sd_pocket` | 7, 19, 15, 0.75 | pocket in the floor under the P4-Pico's sd card slot (mm from its usb-c end, width, depth) |
 | `pocket_x` | 39.5 | where the cable pocket sits, left to right (seen from the front) |
 | `pocket_len` | 34 | how far up the back the usb-c sits, i.e. how long a plug fits flat in the pocket |
 | `plug_w`, `plug_t` | 15, 8.6 | pocket size; widen it if your cable's plug is chunkier |
@@ -100,4 +102,4 @@ nix shell nixpkgs#openscad -c openscad -D 'part="fit"'   -o stl/fit.stl   slate-
 
 `part="assembly"` (the default) shows everything together, with stand-ins for the screen, the boards and a plugged-in cable.
 
-the screen's connector position and the P4-Pico's connector layout come from waveshare's drawings (the 5-DSI-TOUCH-A dimension pdf and the P4-Pico size image). component heights on the P4-Pico aren't in any drawing; the 9.5 mm figure assumes its tallest part (the 4-pin usb socket) is about 3.4 mm.
+the screen's connector position and the P4-Pico's connector layout come from waveshare's drawings (the 5-DSI-TOUCH-A dimension pdf and the P4-Pico size image). component heights on the P4-Pico aren't in any drawing; the 8.4 mm figure assumes its tallest part on top (the 4-pin usb socket) is about 3.4 mm, and the sd pocket assumes the slot underneath is at most 1.9 mm tall and sits 9.6–16.5 mm from the usb-c end (read off waveshare's board photo).
