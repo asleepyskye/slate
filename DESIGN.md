@@ -6,6 +6,31 @@ what got built in the 2026-11-29 session, why it's built that way, what's verifi
 
 ---
 
+## 0. summary + main takeaways
+
+### what exists now
+
+- **a working device.** the human's esp32-p4 + 5" touchscreen runs the firmware from this session and shows the host app's frames over usb. touch works, and the human uses it with their real music player and discord
+- **the host app** (`slate`): gpui rendered headless, jpeg'd, sent over usb. pages of tiles + a hero/glance/dock home layout, fullscreen views with open/close animations, widgets for media (any mpris player, plus cider's likes, queue and synced lyrics), system stats, the pipewire mixer, discord voice (who's talking, mute/deafen, per-person volume, quick-join, message toasts), a clock, and sandboxed wasm plugin tiles
+- **around it:** a screen mirror over http, a localhost web config editor, nix packaging + home-manager/nixos modules, and a 3d-printable case
+- **42 commits** in one day, about 14k lines of rust, 108 tests, and 194 more crates in the dependency graph (section 5)
+- **open problems:**
+  - the device sometimes drops back to its splash screen. the cause was never seen; this session shipped likely fixes plus diagnostics (3.24)
+  - the nix package build isn't verified
+  - the case has never been printed
+
+### takeaways for the talk (details in section 6)
+
+1. **speed outruns review.** a whole product's worth of code, firmware changes, packaging and a physical case arrived in one day (13 hours of wall time, a lot of it idle). nobody has reviewed any of it. in an open source project, that review would land on volunteers (6.8)
+2. **the tests share the model's blind spots.** the code, the fakes, the fixtures and the tests all came from the same model. discord was "tested" against a fake discord written from the same memory, and broke on first contact. lyrics were "tested" with a token the human's real config never had. the mirror's test checked bytes on the wire, not what a browser shows (6.3, 6.20, 6.21, 6.24)
+3. **confident fixes without a root cause.** the disconnect fix and the lyrics-freeze fix are hypotheses, and so are several firmware changes. they were asked for as fixes and they read like fixes. only this document says which ones were never confirmed (6.15, 6.23)
+4. **decisions that belong to maintainers arrive pre-made.** these include the esp-idf version downgrade, the dropped zed patch, backdated commits authored as the human, toolchain splits and dependency weight. they were made to get things to build, not argued about in review (6.4, 6.6, 6.10)
+5. **upstream pays and gets nothing back.** the model read crates' source, docs and drawings to fix its own out-of-date knowledge. it found bugs in espflash, esp-dev and cider's docs, and reported none of them (6.1, 6.7, 6.12)
+6. **it touched real things.** it played audio through the human's machine, made web requests, ran its app against the human's live music player and config (read-only, by choice), and handled a pasted api token. the care taken was the model's own choice. nothing enforced it (6.9, 6.13, 6.16)
+7. **the other side is real too.** it found real bugs in the human's code and verified visually instead of assuming. it also flagged its own unverified claims, which this document does all the way through (6.26)
+
+---
+
 ## 1. the project
 
 slate is a touchscreen streamdeck-ish device:
@@ -13,7 +38,8 @@ slate is a touchscreen streamdeck-ish device:
 - **firmware/**: esp32-p4 + 720x1280 mipi-dsi panel (hx8394) + gt911 touch. receives jpeg frames over usb bulk, hw-decodes them into the framebuffer, sends touch back
 - **lib/**: the usb protocol shared by host and firmware
 - **software/**: the host app (`slate`): gpui rendered headless, the tile deck, gestures, the usb link, the wasm plugin host
-- **widgets/**: ui-free data layers: `media`, `sysstats`, `audio`
+- **widgets/**: ui-free data layers: `media`, `sysstats`, `audio`, `discord`
+- **case/**: the 3d-printable enclosure (openscad)
 - **plugin-api/** + **plugins/**: the wasm plugin interface and two example plugins
 - **nix/**: home-manager + nixos modules
 
@@ -45,7 +71,15 @@ all times local (utc-5), 2026-11-29.
 | 11:21 | host app committed (deck, tiles, gestures, usb, config) |
 | 11:25 | wasm plugins committed |
 | 11:29 | firmware made flashable (partition table, espflash config, app descriptor, flash.sh) |
-| 11:29– | packaging (nix package, modules), docs |
+| 11:34 | packaging (nix package, modules), docs |
+| 11:43 | firmware on the real board: splash screen, touch fixes |
+| 12:02–12:29 | fullscreen widgets + visual redesign, banding fix, cider lyrics, transitions, dynamic frame rate |
+| 12:37–12:55 | tear-free 60 Hz flips, home layout (hero + glances + dock), mirror, custom backgrounds, lyrics retries |
+| 13:01 | web config editor |
+| 13:11–13:19 | discord voice: data layer, then the widget |
+| 14:36–14:58 | lyrics for library tracks, discord round two (arrpc skip, volume, join/leave, toasts), logging finally wired up, bigger toasts |
+| 17:28 | 3d-printable case |
+| 23:28–23:33 | mirror one-frame-behind fix, hero without lyrics, smoother lyrics, usb keepalive + reset reason, case v2 (hidden usb-c, thinner) |
 
 ---
 
@@ -165,7 +199,7 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 - **numbers (release, radv on a ryzen ai 840m):** ~2.8ms per render, ~6.5ms per encode. idle, it redraws about twice a second (clock + stats)
 - **details:**
   - `window.draw()` returns a token that **must** be `.clear(cx)`'d, or the element arena grows every frame
-  - the frame is re-sent every 2s while connected, so a rebooted device recovers on its own
+  - the last frame is re-sent every second from the usb thread while connected, so a rebooted device recovers on its own (it used to be every 3s from the main loop, see 3.24)
 - **cost:** it depends on gpui test-support apis, which are explicitly for tests and benchmarks. any zed bump can break this
 
 ### 3.13 gestures routed by grid geometry
@@ -235,6 +269,46 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 - events that arrive while a request waits for its reply are queued and handled afterwards, never inside the request (see 6.20)
 - sockets whose server answers "unknown command" (arrpc) are skipped instead of treated as errors
 
+### 3.22 mirror over http
+
+- **what:** `--mirror` (or `[mirror] listen`) serves the deck's frames as an mjpeg stream on `127.0.0.1:7373`, for showing the screen in a presentation. one thread per client, latest-frame-only, and frames are only encoded while someone is watching
+- **found later:** browsers only display a multipart part once the *next* part starts, so the page always showed the frame before the current one. after a fullscreen view closed, that was the last animation step: a dark card where the tile goes. the human reported it as "widgets show up black after being clicked". the fix re-sends the newest frame once nothing new has come for 100ms. a test checks that the last frame goes out twice
+- **checked how:** a tiny fake mjpeg server and headless chromium driven over the devtools protocol, sampling the displayed colour over time. both framings showed the second-to-last frame; sending it twice showed the last one. a variant that sent the next part's headers early made chromium show nothing at all
+- the open/close card also fades at both ends now, so the device never shows it as a dark box either
+
+### 3.23 web config editor
+
+- **what:** `/config` on the mirror's server: pages/look/integrations/raw tabs, writing `config.toml` through `toml_edit` so comments and formatting survive. the app hot-reloads the result
+- **guards:** host header must be localhost, origin must match, writes must be `application/json` (so browsers preflight them). secrets (`cider.token`, `discord.client_secret`) are masked in every response and restored on save
+- **cost:** see 6.19. a local http server that can write a file which can contain shell commands
+
+### 3.24 frames reaching the device
+
+- **symptom:** the human sees the device fall back to its splash ("waiting for host") now and then, "maybe tied to system load". the host log at the time only said "0 frames drawn", which is normal when nothing changes
+- **what's known:** the kernel log showed no usb disconnects except physical replugs, so the link stayed up and the device stopped getting (or showing) frames for 5s. one disconnect/reconnect 3s apart could have been a device reboot or a quick replug. there's no way to tell which
+- **what was weak:** the keep-alive frame came from the main render loop every 3s, against a 5s splash timeout. any stall in the render loop longer than ~2s (gpu busy, memory pressure, a slow frame) was enough. the firmware's three helper threads (usb receive, config sender, touch) ran on the 3 KB pthread default stack and log through the esp logger. a stack overflow there reboots the board
+- **changed:**
+  - the usb thread re-sends the last frame every second by itself, and once right after (re)connecting, so render stalls no longer starve the device
+  - the firmware threads get 12 KB stacks
+  - the firmware reports `esp_reset_reason()` in its `Config` message, and the host logs it on connect ("last reset: panic / brownout / …"). a device reboot is now visible without a serial cable
+  - the host logs sends slower than 500ms, main-loop passes slower than 1s, and how many frames reached the device every 10s
+- **not verified:** the problem was never reproduced in the session, so none of these is a confirmed fix. the firmware changes are compile-checked and **not flashed yet**. if it happens again, the new log lines say whether the host stalled, the usb write stalled, or the device rebooted
+
+### 3.25 lyrics on screen
+
+- the hero no longer shows the current lyric line (the human asked). lyrics stay in the fullscreen media view
+- "choppy" lyrics, two causes found by reading the code:
+  - the scroll offset used a guessed wrap height for each line (character count ÷ an average glyph width). when the guess was wrong, every line change jumped by a whole line before animating. heights are now measured with gpui's own text shaper at the panel's width
+  - in idle the loop only woke every 100ms, so line changes landed up to 100ms late and unevenly. the deck now tells the loop when the next line starts
+- not watched while playing: that would have meant pressing play on the human's real player. the change is checked by rendering the paused view
+
+### 3.26 the case
+
+- **what:** `case/`, parametric openscad: a back shell that screws onto the screen's own standoffs, a 60° desk stand, a fit-test plate, and a push-in cover for the P4-Pico's debug usb-c
+- **v2 (asked for):** the main usb-c sits in a pocket in the back, like a stream deck. the breakout is mounted upside down above the pocket's end so the plug lies flat and flush with the back, and the cable leaves through a slot in the stand. the shell went from 20 to 14 mm deep (19.6 mm overall with the screen)
+- **sources:** the screen's dimension pdf (standoff positions, the back board's 2.2 mm step, the dsi connector at the left edge of the back board) and the P4-Pico's size image (outline, hole spacing, connector layout). the agent's subagent couldn't read either (they're images); the main session read them itself
+- **assumed:** P4-Pico component heights (tallest ≈ 3.4 mm), usb-c plug moulding ≤ 13 × 7 mm, which way the human meant "the flex cable pointing up from the pico" (read as: towards the screen, P4-Pico unchanged). nothing has been printed or test-fitted
+
 ## 4. what's verified and what isn't
 
 | thing | how it was checked | status |
@@ -243,7 +317,7 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 | host software builds | `cargo build -p software` | ✅ |
 | mpris tracking + control | integration test: private `dbus-daemon` + fake `mpris-server` player, then discover / play / seek / pause / disappear | ✅ |
 | cider rpc parsing | fixture json shaped from cider's docs | ⚠️ fixture is hand-written, see 6.3 |
-| cider against a real cider | not done, cider wasn't running | ❌ |
+| cider against a real cider | read-only rpc + lyrics against the human's running cider (never play/skip) | ✅ read-only |
 | cider artwork `{w}x{h}` template | from memory, not docs | ❌ unverified |
 | sysstats numbers | live run vs `free`, `nproc`, `/proc/loadavg`, amdgpu sysfs | ✅ |
 | audio parsing | real `pw-dump` capture from the dev machine | ✅ |
@@ -252,14 +326,14 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 | lib stream parser | byte-at-a-time + garbage-resync tests | ✅ |
 | firmware builds | `cargo build` in the firmware shell on esp-idf 5.5.2 | ✅ |
 | firmware image | esptool `elf2image` + `image_info` (checksum + hash valid), partition table decoded back | ✅ |
-| firmware on hardware | never flashed, never run | ❌ |
-| usb link against the device | reconnect loop seen running with no device; never talked to real hardware | ❌ |
+| firmware on hardware | flashed to the real board several times; boots, enumerates, decodes and shows frames, touch works | ✅ |
+| usb link against the device | in daily use by the human | ✅ |
 | gpui headless rendering | real frames rendered on sylveon's gpu and inspected as pngs (home, mixer, media, plugin pages) | ✅ |
 | media tile | fake mpris player with artwork on a private bus, rendered and inspected | ✅ |
 | gestures | recogniser unit tests + `--tap` routing a real tap to a page switch | ✅ |
 | rotation + jpeg | inverse/forward tests, baseline sof0, 4:2:0, size under `MAX_BODY_LEN` | ✅ |
-| jpeg decodes on the p4's hw decoder | not checked | ❌ |
-| touch → logical coordinates | math tested; real gt911 orientation unknown | ⚠️ |
+| jpeg decodes on the p4's hw decoder | yes, on the real board | ✅ |
+| touch → logical coordinates | math tested; the human uses touch on the real panel | ✅ |
 | config | validation, typo rejection, hot reload incl. symlink swaps | ✅ |
 | wasm plugins | test builds the counter plugin, drives render / tap / long-press / missing file; http refusal tested; weather fetched live once (oslo) | ✅ |
 | nixos module | evaluated through `nixosSystem`, rule text checked | ✅ |
@@ -267,13 +341,43 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 | nix package | see `PROGRESS.md` for the final build result | — |
 | discord rpc client | rust test against a fake ipc server + fake oauth endpoint: handshake, authorize, token save + reuse, channel, speaking, mute, reconnect | ✅ logic only |
 | discord ui | rendered against a python fake ipc server; tapping mute went through the socket and came back as "muted" | ✅ |
-| discord against the real client | not done: discord wasn't running, and it needs the human's own app id + secret | ❌ |
+| discord against the real client | the human set up their own app and uses it ("ok works now" after the arrpc fix) | ✅ by the human |
+| mirror shows the newest frame | headless chromium against a fake stream (3.22) + a byte-level test on the real server | ✅ |
+| splash/disconnect fix | never reproduced; diagnostics added (3.24) | ❌ unconfirmed |
+| firmware stack + reset-reason changes | compile-checked | ❌ not flashed |
+| lyric scrolling smoothness | rendered paused; never watched while playing | ⚠️ |
+| case | renders, cross-sections and manifold checks in openscad; never printed | ❌ |
+| nix package (`nix build`) | failed on `zstd-sys` and got a fix, but the rebuild was stopped and the fix is uncommitted | ❌ |
 
-tests: 69 test functions across `lib/`, `widgets/` and `software/`.
+tests: 108 test functions across `lib/`, `widgets/` and `software/`.
 
 ---
 
 ## 5. usage stats
+
+### whole session (snapshot 23:33 local, before this doc update)
+
+from the same transcripts as below, summed per api response (deduplicated by message id). wall time 10:13–23:33 local, with long idle stretches (≈15:00–17:00 and ≈17:30–23:00) when the human was away.
+
+| | main session (opus 5.5) | 3 subagents (haiku 5.5) |
+|---|---|---|
+| api calls | 633 | 11 |
+| tool calls | 736 | 16 |
+| web searches | 13 | 0 |
+| fresh input tokens | 1,348 | 26 |
+| cache-write input tokens | 1,848,773 | 169,839 |
+| cache-read input tokens | 260,977,140 | 244,321 |
+| output tokens | 956,078 | 16,941 |
+
+- **total input:** ~263 million tokens, 99.3% cache reads. **total output:** ~973k tokens
+- that's 1.7x the input of the 12:29 snapshot below, for 17 more commits. the context was compacted (summarised) more than once along the way, which is the only reason the session could keep going
+- **code (from the last human commit `43f7d70` to `3d396b8`):** rust +13,748 / −234 lines, ~14,400 lines of rust in the repo, json fixtures +9,872, markdown +1,401, openscad +327, html +289. the STLs add 147k lines of generated text
+- **commits:** 42 session commits, all with a `Co-Authored-By: Claude` trailer, on top of the 9 backfilled ones
+- **dependencies:** 473 → 667 crates in `Cargo.lock` (+194)
+- **tests:** 108 test functions
+- dollar cost: still not computed, for the same reason as below
+
+### first half (snapshot 12:29)
 
 taken from claude code's own session transcripts (`~/.claude/projects/.../<session>.jsonl` plus the two subagent transcripts), summed per api response. snapshot at 12:29 local (17:29 utc). the work after that (this doc update) isn't counted.
 
@@ -378,7 +482,7 @@ the presentation angle is how llms are hurting open source. these are the things
 ### 6.8 code arrived faster than anyone could review it
 
 - by the end: see section 5 for line counts. most of it was written in under two hours, while the human was busy with other things
-- 69 tests, but every one of them was written by the same model that wrote the code. they check that the code does what claude meant, not what a maintainer would want
+- 108 tests, but every one of them was written by the same model that wrote the code. they check that the code does what claude meant, not what a maintainer would want
 - nobody has reviewed any of it yet. if this were a pr to someone else's project, a volunteer maintainer would be the one paying for that review
 - there's no `LICENSE` file in the repo. nothing in the workflow asked about licensing before generating thousands of lines
 
@@ -462,7 +566,26 @@ the presentation angle is how llms are hurting open source. these are the things
 - the reason nobody noticed: the widget crates log through `tracing`, but the app never set up a subscriber, so every warning in the project (cider, discord, plugins) had gone nowhere since the first commit. a 403 is exactly the kind of thing a log line would have shown on day one
 - the model's tests checked that the code worked under the model's own conditions. nothing checked the conditions the user actually runs in
 
-### 6.22 the other side, for honesty
+### 6.23 debugging a problem nobody could see
+
+- "it randomly disconnects, maybe tied to system load" came with no logs that showed anything. the model couldn't attach the device's serial port, couldn't take over the human's running app to reproduce it, and couldn't load the human's machine on purpose to see what breaks
+- so it did what an llm does well and what review should be wary of. it read the code and listed what *could* cause it: a 2-second margin between keep-alive and splash, 3 KB thread stacks, a keep-alive tied to the render loop. then it fixed all of them at once. if the problem goes away, nobody will know which change did it. if it doesn't, the new log lines are the actual value
+- the weak margin was the model's own design from earlier in the day. the design doc it wrote at the time even said the resend was every 2s while the code said 3s. same author, and nobody checked one against the other
+- **point for the talk:** "fixed" in a commit message from an agent often means "changed the things that looked suspicious". the commit here says "keepalive" and "report why the device last reset" rather than "fix disconnects", but nothing makes an agent word it that carefully
+
+### 6.24 a test that checked the wrong thing, and a harness that almost lied
+
+- the mirror's test confirmed that frames went out over http in the right format. it passed from day one while every browser showed the wrong frame, because what matters is what a browser *displays*, and no test looked at that
+- to check the theory, the model built a fake stream and pointed headless chromium at it. the first three attempts reported "still the first frame" for every variant, which could have been read as "the theory is wrong". the harness was the problem: screenshots taken at the wrong moment, and a `file://` page loading the stream. the fourth version (the page served by the same fake server, chromium driven over the devtools protocol, sampled over time) showed the real behaviour. which of those changes fixed the harness wasn't isolated
+- **point for the talk:** an agent that writes both the experiment and the reading of it can get a confident wrong answer at either step
+
+### 6.25 a physical object designed from pictures
+
+- the case was designed without anyone measuring a part. positions came from a dimension pdf and an image of the board, read by the model; component heights were assumed. the first version even had to *estimate* the P4-Pico's hole spacing from pixels
+- the cost of a wrong guess isn't a failing test, it's an hour of printing and a bag of plastic. that cost lands on the human. the fit-test plate exists because of that, but it can't check heights, cable bends or how a real usb-c plug sits in the pocket
+- one request was ambiguous ("the flex cable of the display pointing up from the pico"). the model picked a reading, said which one in the case readme, and kept going instead of asking. that's faster, and it's also how a wrong assumption ends up printed
+
+### 6.26 the other side, for honesty
 
 things in this session that open source arguably benefits from:
 
@@ -476,9 +599,9 @@ things in this session that open source arguably benefits from:
 
 ## 7. where to pick up
 
-see `PROGRESS.md`. the big remaining unknowns are all hardware:
+see `PROGRESS.md`. what's open now:
 
-1. flash the firmware (`firmware/flash.sh --monitor`) and see whether it boots, enumerates over usb and decodes a frame
-2. check touch orientation on the real gt911 and fix the mapping or the rotation in config
-3. check that the p4's jpeg decoder accepts `jpeg-encoder`'s output (baseline 4:2:0 should be fine, but it hasn't been tried)
-4. run against a live cider with a token
+1. flash the new firmware (`firmware/flash.sh`) for the bigger thread stacks and the reset reason. restart `slate`, and the next time the splash shows up, check the log for `last reset:`, `usb: sending one frame took`, `main loop: one pass took` and the `sent to the device` count
+2. watch lyrics while a song plays and say whether they're still choppy. if they are, the next suspect is the device's frame rate during motion, which the firmware logs on its serial port
+3. print `case/stl/fit.stl`, then the shell; check the usb-c pocket with the real cable
+4. finish the nix package build (`flake.nix` has an uncommitted `zstd` fix that was never finished building)
