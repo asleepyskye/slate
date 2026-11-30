@@ -1,4 +1,4 @@
-part = "assembly"; // [assembly, back, stand, cap, fit]
+part = "assembly"; // [assembly, back, stand, fit]
 
 /* [screen: waveshare 5-DSI-TOUCH-A] */
 scr_w = 129.0;
@@ -29,7 +29,8 @@ pico_holes = [54.08, 17.78];
 pico_usb_over = 1.66;
 pico_standoff = 2.5;
 pico_y = 25.9;
-pico_pilot = 1.6;
+pico_pilot = 1.25;
+pico_gap = 0.3;
 pcb_t = 1.6;
 
 /* [usb-c breakout (adafruit 4090)] */
@@ -49,11 +50,6 @@ plug_w = 15;
 plug_t = 8.6;
 rec_z = 3.8;
 
-/* [debug port + cover] */
-port_w = 12.6;
-port_h = 7.0;
-port_gap = 0.3;
-cap_fit = 0.1;
 
 /* [stand] */
 tilt = 60;
@@ -109,7 +105,7 @@ module shell_inner() {
     }
 }
 
-pico_x1 = scr_w - fit - wall - port_gap - pico_usb_over;
+pico_x1 = scr_w - fit - wall - pico_gap - pico_usb_over;
 pico_x0 = pico_x1 - pico_l;
 pico_z = floor_t + pico_standoff;
 bo_x0 = pocket_x - bo_l / 2;
@@ -141,13 +137,6 @@ module screen_screw(p) {
 module stadium(w, h) {
     r = min(w, h) / 2 - 0.01;
     offset(r = r) offset(delta = -r) square([w, h], center = true);
-}
-
-module port(x_wall, y, z) {
-    translate([x_wall, y, z])
-        rotate([0, 90, 0])
-            linear_extrude(wall * 3, center = true)
-                stadium(port_h, port_w);
 }
 
 pocket_top = rec_z + plug_t / 2;
@@ -206,7 +195,6 @@ module back() {
         for (p = concat(corner_holes, inner_screws ? inner_holes : [])) screen_screw(p);
         for (p = pico_hole_pts()) translate([p[0], p[1], floor_t * 0.3]) cylinder(d = pico_pilot, h = 20);
         for (p = bo_hole_pts()) translate([p[0], p[1], floor_t * 0.5]) cylinder(d = bo_pilot, h = 20);
-        port(scr_w - fit - wall / 2, pico_y + pico_w / 2, pico_z + pcb_t + 1.63);
         pocket_cut();
         if (vents) vent_slots();
         if (label != "") back_label();
@@ -294,11 +282,6 @@ module plug_dummy() {
         linear_extrude(6.6) stadium(8.25, 2.4);
 }
 
-module cap() {
-    linear_extrude(1.2) stadium(port_w + 2.4, port_h + 2.4);
-    translate([0, 0, 1.2 - eps]) linear_extrude(wall + port_gap - 0.3 + eps) stadium(port_w - 2 * cap_fit, port_h - 2 * cap_fit);
-}
-
 module assembly() {
     y0 = stand_lip_t;
     z0 = stand_base + dev_t * cos(tilt);
@@ -333,7 +316,7 @@ module fit_test() {
             hull() for (p = [inner_holes[1], inner_holes[3]]) translate([p[0], p[1], 0]) cylinder(d = 3, h = 1.2);
         }
         for (p = concat(corner_holes, inner_holes)) translate([p[0], p[1], -1]) cylinder(d = m25_clear, h = 5);
-        for (p = pico_hole_pts()) translate([p[0], p[1], -1]) cylinder(d = 2.2, h = 5);
+        for (p = pico_hole_pts()) translate([p[0], p[1], -1]) cylinder(d = 1.9, h = 5);
         for (p = bo_hole_pts()) translate([p[0], p[1], -1]) cylinder(d = 2.7, h = 5);
     }
 }
@@ -341,5 +324,4 @@ module fit_test() {
 if (part == "back") back();
 else if (part == "fit") fit_test();
 else if (part == "stand") stand();
-else if (part == "cap") cap();
 else assembly();

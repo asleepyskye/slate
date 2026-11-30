@@ -13,14 +13,13 @@ a back shell that screws onto the screen, plus a desk stand. the usb-c cable plu
 | `stl/fit.stl` | 1.2 mm test plate: outline + every hole | print this first, ~10 min |
 | `stl/back.stl` | back shell, holds the ESP32-P4-Pico + usb-c breakout | back face down (as exported), no supports |
 | `stl/stand.stl` | stand, leans the screen back at 60° | flat side down (as exported), no supports |
-| `stl/cap.stl` | push-in cover for the P4-Pico's debug usb-c hole | flange down |
 
 0.2 mm layers, 3 walls, 15–20 % infill is plenty. PETG or PLA. the back shell's outer chamfer and the stand's ramps stay at or under 45°, and the vent slots, label, cable pocket and screw counterbores are on the bed side, so nothing needs supports. the pocket's roof is a 15 mm bridge, which any printer handles. the back edge is a 4.5 mm round that starts as a 45° bevel at the bed, so it prints without supports too.
 
 ## hardware
 
 - 4× **M2.5×10** screws into the screen's 4 corner standoffs (socket or pan head, head ≤ 4.6 mm)
-- 4× **M2×6** self-tapping screws for the P4-Pico
+- 4× **M1.6×5** self-tapping screws for the P4-Pico (M2 doesn't fit through its holes)
 - 2× **M2.5×5** self-tapping screws for the usb-c breakout
 - optional: 4× 8 mm rubber feet (the stand has 1 mm recesses for them)
 
@@ -34,7 +33,7 @@ a back shell that screws onto the screen, plus a desk stand. the usb-c cable plu
 ## layout (looking at the screen from the front)
 
 - **back, left of centre:** the cable pocket. the breakout is mounted **upside down** above the pocket's top end, with its usb-c facing down into the pocket. the plug lies flat in the pocket, flush with the back, and the cable leaves at the bottom edge (or out the back) and through a slot in the stand
-- **right side:** the P4-Pico's own usb-c, for flashing and serial logs. `cap.stl` pushes into that hole when you're not using it
+- the P4-Pico's own usb-c (flashing, serial logs) faces the right wall but has no hole; take the back off to reach it
 - the P4-Pico lies component side up under the screen, and its DSI ribbon goes straight up from its DISPLAY connector to the screen's connector, which is just left of it (seen from the front)
 - vents behind the P4-Pico, "slate" on the back
 - the shell is 14 mm deep (19.6 mm with the screen), down from 20
@@ -86,7 +85,6 @@ the useful parameters:
 | `plug_w`, `plug_t` | 15, 8.6 | pocket size; widen it if your cable's plug is chunkier |
 | `round_r` | 4.5 | radius of the rounded back edge. much bigger and the corner screw counterbores cut into it |
 | `inner_screws` | false | holes for the 4 inner standoffs as well |
-| `cap_fit` | 0.1 | how much smaller than the hole the cover's peg is, per side |
 | `tilt` | 60 | screen angle on the stand, from the desk |
 | `stand_w` | 96 | stand width |
 | `label` | "slate" | text on the back (empty = none) |
@@ -98,7 +96,6 @@ export from the command line:
 nix shell nixpkgs#openscad -c openscad -D 'part="back"'  -o stl/back.stl  slate-case.scad
 nix shell nixpkgs#openscad -c openscad -D 'part="stand"' -o stl/stand.stl slate-case.scad
 nix shell nixpkgs#openscad -c openscad -D 'part="fit"'   -o stl/fit.stl   slate-case.scad
-nix shell nixpkgs#openscad -c openscad -D 'part="cap"'   -o stl/cap.stl   slate-case.scad
 ```
 
 `part="assembly"` (the default) shows everything together, with stand-ins for the screen, the boards and a plugged-in cable.
