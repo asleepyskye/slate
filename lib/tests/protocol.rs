@@ -55,7 +55,8 @@ fn config() {
     let (_, mda, _) = roundtrip(
         &Config {
             pixel_format: PIXEL_RGB888,
-            _reserved: [0; 3],
+            reset_reason: 9,
+            _reserved: [0; 2],
             width: 720,
             height: 1280,
         },
@@ -63,6 +64,7 @@ fn config() {
     );
     let Metadata::Config(c) = mda else { panic!("{mda:?}") };
     assert_eq!((c.pixel_format, c.width, c.height), (PIXEL_RGB888, 720, 1280));
+    assert_eq!(reset_reason_name(c.reset_reason), "brownout");
 }
 
 #[test]

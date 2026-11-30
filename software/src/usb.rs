@@ -4,10 +4,13 @@ use nusb::io::{EndpointRead, EndpointWrite};
 use nusb::transfer::{Bulk, In, Out};
 use nusb::{Interface, MaybeFuture, list_devices};
 use std::io::{Error, ErrorKind, IoSlice, Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const KEEPALIVE: Duration = Duration::from_secs(1);
+const SLOW_SEND: Duration = Duration::from_millis(500);
 
 pub struct SlateDevice {
     _interface: Interface,
@@ -83,8 +86,8 @@ impl<T> Slot<T> {
 
 pub struct Link {
     pub frames: Arc<Slot<Vec<u8>>>,
-    pub connected: Arc<AtomicBool>,
     pub pixel_format: Arc<AtomicU8>,
+    pub sent: Arc<AtomicU32>,
 }
 
 fn read_touches(
@@ -109,8 +112,11 @@ fn read_touches(
                         Metadata::Config(c) => {
                             if pixel_format.swap(c.pixel_format, Ordering::Relaxed) != c.pixel_format {
                                 eprintln!(
-                                    "usb: device is {}x{}, pixel format {}",
-                                    c.width, c.height, c.pixel_format
+                                    "usb: device is {}x{}, pixel format {}, last reset: {}",
+                                    c.width,
+                                    c.height,
+                                    c.pixel_format,
+                                    lib::protocol::reset_reason_name(c.reset_reason)
                                 );
                             }
                         }
@@ -131,6 +137,8 @@ fn read_touches(
 fn serve(
     mut dev: SlateDevice,
     frames: &Slot<Vec<u8>>,
+    last: &mut Option<Vec<u8>>,
+    sent: &AtomicU32,
     touches: &Sender<TouchInput>,
     pixel_format: &Arc<AtomicU8>,
 ) {
@@ -143,14 +151,26 @@ fn serve(
         .name("usb-rx".into())
         .spawn(move || read_touches(reader, touches, reader_alive, pf))
         .expect("spawn usb-rx");
+    let mut sent_at: Option<Instant> = None;
     while alive.load(Ordering::Relaxed) {
-        let Some(jpeg) = frames.take_timeout(Duration::from_millis(250)) else {
+        match frames.take_timeout(Duration::from_millis(250)) {
+            Some(jpeg) => *last = Some(jpeg),
+            None if sent_at.is_none_or(|t| t.elapsed() >= KEEPALIVE) => {}
+            None => continue,
+        }
+        let Some(jpeg) = last.as_deref() else {
             continue;
         };
-        if let Err(e) = dev.send(&Frame { flags: 0 }, &jpeg) {
-            eprintln!("usb: send failed: {e}");
+        let t = Instant::now();
+        if let Err(e) = dev.send(&Frame { flags: 0 }, jpeg) {
+            eprintln!("usb: send failed after {:?}: {e}", t.elapsed());
             break;
         }
+        if t.elapsed() > SLOW_SEND {
+            eprintln!("usb: sending one frame took {:?}", t.elapsed());
+        }
+        sent_at = Some(Instant::now());
+        sent.fetch_add(1, Ordering::Relaxed);
     }
     alive.store(false, Ordering::Relaxed);
     let _ = reader.join();
@@ -158,25 +178,24 @@ fn serve(
 
 pub fn spawn(touches: Sender<TouchInput>) -> Link {
     let frames: Arc<Slot<Vec<u8>>> = Arc::default();
-    let connected = Arc::new(AtomicBool::new(false));
     let pixel_format = Arc::new(AtomicU8::new(0));
+    let sent = Arc::new(AtomicU32::new(0));
     let link = Link {
         frames: frames.clone(),
-        connected: connected.clone(),
         pixel_format: pixel_format.clone(),
+        sent: sent.clone(),
     };
     std::thread::Builder::new()
         .name("usb".into())
         .spawn(move || {
             let mut announced = false;
+            let mut last = None;
             loop {
                 match SlateDevice::new() {
                     Ok(dev) => {
                         eprintln!("usb: slate connected");
                         announced = false;
-                        connected.store(true, Ordering::Relaxed);
-                        serve(dev, &frames, &touches, &pixel_format);
-                        connected.store(false, Ordering::Relaxed);
+                        serve(dev, &frames, &mut last, &sent, &touches, &pixel_format);
                         pixel_format.store(0, Ordering::Relaxed);
                         eprintln!("usb: slate disconnected");
                     }

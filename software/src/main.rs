@@ -108,12 +108,11 @@ struct EncodeJob {
 }
 
 const IDLE_WAIT: Duration = Duration::from_millis(100);
-const KEYFRAME: Duration = Duration::from_secs(3);
+const SLOW_PASS: Duration = Duration::from_secs(1);
 
 fn spawn_encoder(
     input: Arc<Slot<EncodeJob>>,
     output: Arc<Slot<Vec<u8>>>,
-    last_jpeg: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     pixel_format: Arc<std::sync::atomic::AtomicU8>,
     stats: mpsc::Sender<Duration>,
 ) {
@@ -133,9 +132,6 @@ fn spawn_encoder(
                 }
                 match frame::encode_jpeg(&rgb, w, h, job.quality, job.chroma) {
                     Ok(jpeg) => {
-                        if !job.moving {
-                            *last_jpeg.lock().unwrap() = Some(jpeg.clone());
-                        }
                         output.put(jpeg);
                         let _ = stats.send(start.elapsed());
                     }
@@ -217,13 +213,11 @@ fn main() -> anyhow::Result<()> {
         .filter(|&b| b)
         .map(|_| usb::spawn(touch_tx));
     let to_encode: Arc<Slot<EncodeJob>> = Arc::default();
-    let last_jpeg: Arc<std::sync::Mutex<Option<Vec<u8>>>> = Arc::default();
     let (enc_tx, enc_rx) = mpsc::channel();
     if let Some(link) = &link {
         spawn_encoder(
             to_encode.clone(),
             link.frames.clone(),
-            last_jpeg.clone(),
             link.pixel_format.clone(),
             enc_tx,
         );
@@ -268,7 +262,6 @@ fn main() -> anyhow::Result<()> {
     let mut last_frame: Option<Arc<image::RgbaImage>> = None;
     let mut early_touches: Vec<lib::protocol::TouchInput> = Vec::new();
     let mut was_moving = false;
-    let mut last_sent = Instant::now();
     let mut frame_no: u32 = 0;
     let mut window_start = Instant::now();
     let mut drawn = 0u32;
@@ -325,7 +318,7 @@ fn main() -> anyhow::Result<()> {
         }
 
         let had_input = !gestures.is_empty();
-        let (dirty, animating) = cx.update(|app| {
+        let (dirty, animating, wake) = cx.update(|app| {
             window.update(app, |d, _, cx| {
                 for g in gestures {
                     d.gesture(g);
@@ -334,7 +327,7 @@ fn main() -> anyhow::Result<()> {
                 if changed {
                     cx.notify();
                 }
-                (changed, d.animating())
+                (changed, d.animating(), d.wake_in())
             })
         })?;
         let frame_dt = Duration::from_secs_f64(1.0 / if animating { 60.0 } else { cfg.fps as f64 });
@@ -364,7 +357,6 @@ fn main() -> anyhow::Result<()> {
                 }
                 if link.is_some() {
                     to_encode.put(job(img, &cfg, animating));
-                    last_sent = start;
                 }
             }
         }
@@ -393,21 +385,15 @@ fn main() -> anyhow::Result<()> {
         }
         was_watching = watching;
 
-        if let Some(link) = &link
-            && link.connected.load(std::sync::atomic::Ordering::Relaxed)
-            && start.duration_since(last_sent) > KEYFRAME
-        {
-            if let Some(jpeg) = last_jpeg.lock().unwrap().clone() {
-                link.frames.put(jpeg);
-            }
-            last_sent = start;
-        }
-
         if window_start.elapsed() >= Duration::from_secs(10) {
             let enc: Vec<Duration> = enc_rx.try_iter().collect();
             let avg_enc = enc.iter().sum::<Duration>() / enc.len().max(1) as u32;
+            let sent = link
+                .as_ref()
+                .map(|l| l.sent.swap(0, std::sync::atomic::Ordering::Relaxed))
+                .unwrap_or(0);
             eprintln!(
-                "frames: {drawn} drawn in 10s, {:?} avg render, {} encoded, {:?} avg encode",
+                "frames: {drawn} drawn in 10s, {:?} avg render, {} encoded, {:?} avg encode, {sent} sent to the device",
                 render_time / drawn.max(1),
                 enc.len(),
                 avg_enc
@@ -417,13 +403,17 @@ fn main() -> anyhow::Result<()> {
             render_time = Duration::ZERO;
         }
 
+        if start.elapsed() > SLOW_PASS {
+            eprintln!("main loop: one pass took {:?}", start.elapsed());
+        }
+
         frame_no = frame_no.wrapping_add(1);
         if animating || a.png.is_some() || link.is_none() {
             if let Some(rest) = frame_dt.checked_sub(start.elapsed()) {
                 std::thread::sleep(rest);
             }
         } else {
-            let wait = IDLE_WAIT.saturating_sub(start.elapsed());
+            let wait = wake.map_or(IDLE_WAIT, |w| w.min(IDLE_WAIT)).saturating_sub(start.elapsed());
             match touch_rx.recv_timeout(wait) {
                 Ok(t) => early_touches.push(t),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}

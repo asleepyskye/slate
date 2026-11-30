@@ -117,13 +117,35 @@ impl Sendable for DirectFrame {
 #[repr(C)]
 pub struct Config {
     pub pixel_format: u8,
-    pub _reserved: [u8; 3],
+    pub reset_reason: u8,
+    pub _reserved: [u8; 2],
     pub width: u16,
     pub height: u16,
 }
 
 pub const PIXEL_RGB565: u8 = 1;
 pub const PIXEL_RGB888: u8 = 2;
+
+pub fn reset_reason_name(r: u8) -> &'static str {
+    match r {
+        1 => "power on",
+        2 => "reset pin",
+        3 => "software restart",
+        4 => "panic",
+        5 => "interrupt watchdog",
+        6 => "task watchdog",
+        7 => "watchdog",
+        8 => "deep sleep",
+        9 => "brownout",
+        10 => "sdio",
+        11 => "usb",
+        12 => "jtag",
+        13 => "efuse",
+        14 => "power glitch",
+        15 => "cpu lockup",
+        _ => "not reported",
+    }
+}
 impl Sendable for Config {
     fn kind(&self) -> MsgKind {
         MsgKind::Config

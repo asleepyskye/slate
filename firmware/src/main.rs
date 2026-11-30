@@ -19,10 +19,14 @@ esp_idf_svc::sys::esp_app_desc!{}
 
 const SPLASH: &[u8] = include_bytes!("../assets/splash.jpg");
 const SPLASH_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+const THREAD_STACK: usize = 12 * 1024;
 
 fn main() -> Result<(), EspError> {
     sys::link_patches();
     esp_idf_svc::log::EspLogger::initialize_default();
+
+    let reset_reason = unsafe { sys::esp_reset_reason() } as u8;
+    log::info!("reset reason {reset_reason}");
 
     let mut display = Display::new()?;
     let decoder = Decoder::new()?;
@@ -49,12 +53,16 @@ fn main() -> Result<(), EspError> {
         tx,
     )?;
 
-    std::thread::spawn(move || -> Result<(), EspError> { recv.run() });
+    std::thread::Builder::new()
+        .stack_size(THREAD_STACK)
+        .spawn(move || -> Result<(), EspError> { recv.run() })
+        .unwrap();
 
-    std::thread::spawn(|| {
+    std::thread::Builder::new().stack_size(THREAD_STACK).spawn(move || {
         let info = Config {
             pixel_format: Display::PIXEL_FORMAT,
-            _reserved: [0; 3],
+            reset_reason,
+            _reserved: [0; 2],
             width: Display::WIDTH as u16,
             height: Display::HEIGHT as u16,
         };
@@ -62,9 +70,9 @@ fn main() -> Result<(), EspError> {
             std::thread::sleep(std::time::Duration::from_secs(2));
             let _ = crate::usb::send(&info);
         }
-    });
+    }).unwrap();
 
-    std::thread::spawn(move || -> Result<(), EspError> {
+    std::thread::Builder::new().stack_size(THREAD_STACK).spawn(move || -> Result<(), EspError> {
         unsafe {
             let mut i2c_handle: sys::i2c_master_bus_handle_t = std::ptr::null_mut();
             let existing = (0..2).find(|&port| {
@@ -180,7 +188,7 @@ fn main() -> Result<(), EspError> {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
-    });
+    }).unwrap();
 
     let mut frames = 0u32;
     let mut busy = std::time::Duration::ZERO;

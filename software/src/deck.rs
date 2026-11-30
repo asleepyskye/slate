@@ -334,6 +334,9 @@ fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
 const FULL: Rect = Rect::new(0.0, 0.0, W, H);
 const PAGE_ANIM: Duration = Duration::from_millis(240);
 const LYRIC_ANIM: Duration = Duration::from_millis(420);
+const LYRIC_SIZE: f32 = 40.0;
+const LYRIC_LINE_H: f32 = LYRIC_SIZE * 1.2;
+const LYRIC_GAP: f32 = 22.0;
 const OPEN_ANIM: Duration = Duration::from_millis(260);
 const CLOSE_ANIM: Duration = Duration::from_millis(200);
 
@@ -502,6 +505,7 @@ pub struct Deck {
     last_media_sig: String,
     stats_fast: bool,
     lyric_changed: Option<Instant>,
+    lyric_heights: [f32; 2],
     bg_image: Option<Arc<RenderImage>>,
     avatars: HashMap<String, Arc<RenderImage>>,
     discord_sel: Option<String>,
@@ -656,6 +660,7 @@ impl Deck {
             last_tick: 0,
             last_media_sig: String::new(),
             lyric_changed: None,
+            lyric_heights: [0.0; 2],
             bg_image: None,
             avatars: HashMap::new(),
             discord_sel: None,
@@ -737,6 +742,20 @@ impl Deck {
 
     pub fn animating(&self) -> bool {
         self.anim.is_some() || self.page_offset != 0.0 || self.lyric_anim().is_some()
+    }
+
+    pub fn wake_in(&self) -> Option<Duration> {
+        if !(self.lyrics_mode && matches!(self.full, Some((_, Full::Media)))) {
+            return None;
+        }
+        let np = self.services.now_playing.active.as_ref()?;
+        if np.status != media::Status::Playing {
+            return None;
+        }
+        let lines = self.lyrics()?;
+        let pos = np.position();
+        let next = lines.iter().find(|l| l.start > pos)?;
+        Some(next.start - pos)
     }
 
     fn lyric_anim(&self) -> Option<f32> {
@@ -886,7 +905,7 @@ impl Deck {
             extras.and_then(|e| e.liked),
             extras.map(|e| e.lyrics.is_some()),
             np.position().as_secs(),
-            self.lyric_line,
+            self.lyric_line.filter(|_| self.lyrics_mode && matches!(self.full, Some((_, Full::Media)))),
         )
     }
 
@@ -1992,9 +2011,6 @@ impl Deck {
                 .into_any_element(),
             None => div().size_full().rounded(px(18.0)).bg(alpha(c.text, 0.08)).into_any_element(),
         };
-        let lyric = self
-            .current_lyric()
-            .and_then(|(lines, i)| lines.get(i).map(|l| l.text.clone()));
         let pr = rel(l.progress);
         div()
             .size_full()
@@ -2032,15 +2048,7 @@ impl Deck {
                             .text_color(alpha(c.text, 0.78))
                             .truncate()
                             .child(np.track.artist()),
-                    )
-                    .children(lyric.map(|t| {
-                        div()
-                            .pt(px(10.0))
-                            .text_size(px(20.0))
-                            .text_color(rgb(accent))
-                            .line_clamp(2)
-                            .child(t)
-                    })),
+                    ),
             )
             .child(at(pr).child(bar(frac, accent, alpha_u32(c.text, 0.16), pr.h)))
             .child(
@@ -2644,10 +2652,40 @@ impl Deck {
         .into_any_element()
     }
 
+    fn measure_lyrics(&mut self, window: &Window) {
+        let (Some(lines), Some(r)) = (self.lyrics(), media_layout(true).lyrics) else {
+            return;
+        };
+        let anchor = self.lyric_line.unwrap_or(0);
+        let mut font = gpui::font(self.font.clone());
+        font.weight = FontWeight::SEMIBOLD;
+        for (slot, back) in [(0, 2), (1, 1)] {
+            let text = anchor
+                .checked_sub(back)
+                .and_then(|i| lines.get(i))
+                .map(|l| l.text.clone())
+                .unwrap_or_default();
+            let run = gpui::TextRun {
+                len: text.len(),
+                font: font.clone(),
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let rows = window
+                .text_system()
+                .shape_text(text.into(), px(LYRIC_SIZE), &[run], Some(px(r.w)), None)
+                .map(|ls| ls.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>())
+                .unwrap_or(1);
+            self.lyric_heights[slot] = rows.max(1) as f32 * LYRIC_LINE_H;
+        }
+    }
+
     fn lyrics_panel(&self, r: Rect, accent: u32) -> AnyElement {
-        const SIZE: f32 = 40.0;
-        const LINE_H: f32 = SIZE * 1.2;
-        const GAP: f32 = 22.0;
+        const SIZE: f32 = LYRIC_SIZE;
+        const LINE_H: f32 = LYRIC_LINE_H;
+        const GAP: f32 = LYRIC_GAP;
         let c = self.colors;
         let lines = self.lyrics().unwrap_or_default();
         let cur = self.lyric_line;
@@ -2659,10 +2697,6 @@ impl Deck {
                 .flatten()
                 .map(|l| l.text.clone())
                 .unwrap_or_default()
-        };
-        let wrapped = |text: &str| -> f32 {
-            let per_line = (r.w / (SIZE * 0.52)).max(1.0);
-            ((text.chars().count() as f32 / per_line).ceil().clamp(1.0, 2.0)) * LINE_H
         };
         let rows: Vec<AnyElement> = (-2isize..=5)
             .map(|d| {
@@ -2686,8 +2720,9 @@ impl Deck {
                     .into_any_element()
             })
             .collect();
-        let shift = (1.0 - t) * (wrapped(&text_at(anchor - 1)) + GAP);
-        let above = wrapped(&text_at(anchor - 2)) + wrapped(&text_at(anchor - 1)) + 2.0 * GAP;
+        let [two_up, one_up] = self.lyric_heights;
+        let shift = (1.0 - t) * (one_up + GAP);
+        let above = two_up + one_up + 2.0 * GAP;
         let top = r.h * 0.34 - above + shift;
         at(r)
             .overflow_hidden()
@@ -3493,6 +3528,9 @@ impl Render for Deck {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_art();
         self.refresh_avatars();
+        if self.lyrics_mode && matches!(self.full, Some((_, Full::Media))) {
+            self.measure_lyrics(window);
+        }
         for old in self.art.stale.drain(..) {
             let _ = window.drop_image(old);
         }
