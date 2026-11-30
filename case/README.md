@@ -15,11 +15,11 @@ a back shell that screws onto the screen, plus a desk stand. the usb-c cable plu
 | `stl/stand.stl` | stand, leans the screen back at 60° | flat side down (as exported), no supports |
 | `stl/cap.stl` | push-in cover for the P4-Pico's debug usb-c hole | flange down |
 
-0.2 mm layers, 3 walls, 15–20 % infill is plenty. PETG or PLA. the back shell's outer chamfer and the stand's ramps stay at or under 45°, and the vent slots, label, cable pocket and screw counterbores are on the bed side, so nothing needs supports. the pocket's roof is a 15 mm bridge, which any printer handles. the back edge is a 7 mm round that starts as a 45° bevel at the bed, so it prints without supports too.
+0.2 mm layers, 3 walls, 15–20 % infill is plenty. PETG or PLA. the back shell's outer chamfer and the stand's ramps stay at or under 45°, and the vent slots, label, cable pocket and screw counterbores are on the bed side, so nothing needs supports. the pocket's roof is a 15 mm bridge, which any printer handles. the back edge is a 4.5 mm round that starts as a 45° bevel at the bed, so it prints without supports too.
 
 ## hardware
 
-- 4× **M2.5×10** screws into the screen's standoffs (socket or pan head, head ≤ 4.6 mm)
+- 4× **M2.5×10** screws into the screen's 4 corner standoffs (socket or pan head, head ≤ 4.6 mm)
 - 4× **M2×6** self-tapping screws for the P4-Pico
 - 2× **M2.5×5** self-tapping screws for the usb-c breakout
 - optional: 4× 8 mm rubber feet (the stand has 1 mm recesses for them)
@@ -58,7 +58,7 @@ leave CC1/CC2 alone: the breakout already has the 5.1 k pull-downs that make a u
 2. wire the breakout to the P4-Pico, plug in the DSI ribbon (and the screen's power lead if you use it)
 3. put the shell on the screen's back and screw the M2.5s in from the outside
 
-the shell has screw bosses for **both** of the screen's standoff patterns: the 4 corner ones (117 × 61 mm) and the 4 inner raspberry-pi-pattern ones (58 × 49 mm). waveshare's drawing only labels the inner ones as M2.5, so use whichever 4 are actually threaded on yours. all 8 is fine too.
+the shell screws to the screen's 4 corner standoffs (117 × 61 mm). the 4 inner raspberry-pi-pattern standoffs (58 × 49 mm) just rest on solid pads inside, so the back has no holes there. `inner_screws = true` puts those holes back.
 
 ## before you print the big part
 
@@ -84,7 +84,8 @@ the useful parameters:
 | `pocket_x` | 39.5 | where the cable pocket sits, left to right (seen from the front) |
 | `pocket_len` | 34 | how far up the back the usb-c sits, i.e. how long a plug fits flat in the pocket |
 | `plug_w`, `plug_t` | 15, 8.6 | pocket size; widen it if your cable's plug is chunkier |
-| `round_r` | 7 | radius of the rounded back edge |
+| `round_r` | 4.5 | radius of the rounded back edge. much bigger and the corner screw counterbores cut into it |
+| `inner_screws` | false | holes for the 4 inner standoffs as well |
 | `cap_fit` | 0.1 | how much smaller than the hole the cover's peg is, per side |
 | `tilt` | 60 | screen angle on the stand, from the desk |
 | `stand_w` | 96 | stand width |

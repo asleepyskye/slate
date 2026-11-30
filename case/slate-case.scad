@@ -8,13 +8,14 @@ scr_t = 5.6;
 scr_plate = 2.2;
 scr_standoff = 5.0;
 corner_holes = [[6, 5.9], [123, 5.9], [6, 66.9], [123, 66.9]];
+inner_screws = false;
 inner_holes = [[51.5, 11.9], [109.5, 11.9], [51.5, 60.9], [109.5, 60.9]];
 
 /* [shell] */
 depth = 14;
 wall = 2.0;
 floor_t = 2.0;
-round_r = 7;
+round_r = 4.5;
 fit = 0.2;
 m25_clear = 2.8;
 m25_head = 4.8;
@@ -69,6 +70,7 @@ stand_open_from = 14;
 /* [details] */
 label = "slate";
 label_font = "Atkinson Hyperlegible Next:style=Bold";
+
 vents = true;
 
 $fn = $preview ? 32 : 72;
@@ -84,14 +86,14 @@ module slab(inset, z0, z1) {
     translate([0, 0, z0]) linear_extrude(z1 - z0) rrect(scr_w, scr_h, scr_r, inset);
 }
 
-function edge_profile(r) = concat(
-    [[2 * r * (1 - sin(45)), 0, 45]],
-    [for (a = [45 : 5 : 90]) [r - r * sin(a), r - r * cos(a), a]]
+function edge_profile(r, from) = concat(
+    from > 0 ? [[2 * r - r * sin(from) - r * cos(from), 0, from]] : [],
+    [for (a = [from : 5 : 90]) [r - r * sin(a), r - r * cos(a), a]]
 );
 
 module shell_outer() {
     hull() {
-        for (p = edge_profile(round_r)) slab(fit + p[0], p[1], p[1] + eps);
+        for (p = edge_profile(round_r, 45)) slab(fit + p[0], p[1], p[1] + eps);
         slab(fit, round_r, depth);
     }
 }
@@ -99,7 +101,7 @@ module shell_outer() {
 module shell_inner() {
     intersection() {
         hull() {
-            for (p = edge_profile(round_r))
+            for (p = edge_profile(round_r, 45))
                 slab(fit + p[0] + wall * sin(p[2]), p[1] + wall * cos(p[2]), p[1] + wall * cos(p[2]) + eps);
             slab(fit + wall, round_r, depth + 1);
         }
@@ -201,7 +203,7 @@ module back() {
                 }
             }
         }
-        for (p = concat(corner_holes, inner_holes)) screen_screw(p);
+        for (p = concat(corner_holes, inner_screws ? inner_holes : [])) screen_screw(p);
         for (p = pico_hole_pts()) translate([p[0], p[1], floor_t * 0.3]) cylinder(d = pico_pilot, h = 20);
         for (p = bo_hole_pts()) translate([p[0], p[1], floor_t * 0.5]) cylinder(d = bo_pilot, h = 20);
         port(scr_w - fit - wall / 2, pico_y + pico_w / 2, pico_z + pcb_t + 1.63);
@@ -243,9 +245,10 @@ module stand() {
                         dev_pt(stand_lip, dev_t / 2, y0, z0), dev_pt(stand_lip, 0, y0, z0),
                         front, [0, front[1]]
                     ]);
-            hull()
-                for (x = [8, stand_w - 8], y = [8, by - 8])
-                    translate([x, y, 0]) cylinder(r = 8, h = 200);
+            hull() {
+                for (x = [1.5, stand_w - 1.5]) translate([x, 1.5, 0]) cylinder(r = 1.5, h = 200);
+                for (x = [3, stand_w - 3]) translate([x, by - 3, 0]) cylinder(r = 3, h = 200);
+            }
         }
         translate([-10, 0, 0]) device_slab(stand_clear);
         multmatrix([
@@ -264,7 +267,7 @@ module stand() {
             cx = pocket_x - (scr_w - stand_w) / 2;
             translate([cx - plug_w / 2 - 2, -60, dev_t - pocket_top - 1]) linear_extrude(100) rrect(plug_w + 4, 60 + stand_open_from + 7, 3);
         }
-        for (x = [12, stand_w - 12], y = [8, by - 8])
+        for (x = [14, stand_w - 14], y = [11, by - 11])
             translate([x, y, -eps]) cylinder(d = 8.4, h = 1.2);
     }
 }
