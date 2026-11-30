@@ -315,6 +315,13 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 - **from the first real fitting:** M2 screws don't go through the P4-Pico's holes, so its holes are now sized for M1.6. the debug port hole and its cover were removed (asked for). the DSI ribbon hits the screen: the P4-Pico's DISPLAY connector takes the cable straight up, and the 12 cm cable has to fold in the few mm between the board and the screen. waveshare's board photo shows the underside isn't flat (ESP32-P4, sd slot, a 2-pin speaker plug), so the board can't simply be dropped onto the floor. the human chose to desolder the unused speaker plug; the board's posts went from 2.5 to 1.4 mm with a 0.75 mm pocket under the sd slot, 1.1 mm more room for the ribbon with nothing visible outside. the sd slot's position and height are read off a product photo, not measured; whether 1.1 mm is enough for the ribbon is unknown until it's tried. a short cable was suggested as the bigger fix
 - **assumed:** P4-Pico component heights (tallest ≈ 3.4 mm), usb-c plug moulding ≤ 13 × 7 mm, which way the human meant "the flex cable pointing up from the pico" (read as: towards the screen, P4-Pico unchanged). nothing has been printed or test-fitted
 
+### 3.27 a backup demo video
+
+- **what:** `demo/record.sh` runs the real app against stand-ins and records what it renders, so the talk has a video if the live demo fails. `slate --script tour.txt --record DIR` taps and swipes at set times and saves every rendered frame with its timestamp; ffmpeg turns those into a 1080p mp4 that plays in real time
+- **stand-ins:** a fake cider (one track, *F\*\*k My Computer* by Ninajirachi, with its real length and cover art from apple's public search api), a fake discord voice channel and three notifications from made-up usernames, and a pipewire capture with app streams added. the human's own name and profile picture are real. cpu/gpu/memory are live from the machine
+- **no lyrics:** showing them would have meant the model typing out the song's lyrics into a fake server. `REAL_CIDER=1 demo/record.sh` uses the human's real cider instead, where the app fetches them itself
+- **cost:** two new command-line flags and a `[discord] cdn` setting exist mainly for the demo. the video shows the app working against fakes, which is the same limit as the tests (6.20)
+
 ## 4. what's verified and what isn't
 
 | thing | how it was checked | status |
@@ -565,7 +572,7 @@ the presentation angle is how llms are hurting open source. these are the things
 - this is the fixture problem from 6.3 again, one level up: the test double and the code under test share one author and one set of assumptions. the only real test is the human pasting their app id into the config and seeing what breaks
 - it did break on first contact, but not where the fakes could have caught it: equibop's built-in arrpc was listening on `discord-ipc-0`, answered the handshake like discord, then rejected the login with "unknown command". the human hit it within minutes. no fake had a second, half-compatible server on the same socket name
 - the first version also handled discord events *inside* a pending request, so an event that arrived before a reply could start a nested request that ate the outer reply. the original tests never ordered messages that way; it only surfaced when the second round of tests did (join → "channel changed" event → reply). it was in the code that had already been described as tested
-- one small slip while testing: `pkill -f` matched the model's own shell again (same mistake as earlier in the session), killing the command it was running. nothing was lost, but it's the same lesson not sticking
+- one small slip while testing: `pkill -f` matched the model's own shell again (same mistake as earlier in the session), killing the command it was running. nothing was lost, but it's the same lesson not sticking. it happened a third time on day two, while cleaning up after the demo recording
 
 ### 6.21 "lyrics still don't work": tested only in the setup the model had
 

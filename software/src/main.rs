@@ -36,9 +36,66 @@ struct Args {
     device_preview: bool,
     mirror: bool,
     editor: bool,
+    script: Option<PathBuf>,
+    record: Option<PathBuf>,
 }
 
-const HELP: &str = "slate [--config FILE] [--no-usb] [--png OUT.png [--frames N] [--page N] [--tap X,Y]... [--tap-every FRAMES]] [--splash OUT.jpg] [--debug-touch] [--device-preview] [--mirror] [--editor]";
+const HELP: &str = "slate [--config FILE] [--no-usb] [--png OUT.png [--frames N] [--page N] [--tap X,Y]... [--tap-every FRAMES]] [--script FILE [--record DIR]] [--splash OUT.jpg] [--debug-touch] [--device-preview] [--mirror] [--editor]";
+
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Tap(P),
+    Swipe(P, P),
+    End,
+}
+
+const SWIPE_TIME: f64 = 0.25;
+
+fn parse_script(text: &str) -> anyhow::Result<Vec<(f64, Step)>> {
+    let mut steps = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let num = |i: usize| -> anyhow::Result<f32> {
+            w.get(i)
+                .ok_or_else(|| anyhow::anyhow!("script line {}: missing value", n + 1))?
+                .parse::<f32>()
+                .map_err(|e| anyhow::anyhow!("script line {}: {e}", n + 1))
+        };
+        let at: f64 = w[0].parse().map_err(|e| anyhow::anyhow!("script line {}: {e}", n + 1))?;
+        let step = match w.get(1).copied() {
+            Some("tap") => Step::Tap(P::new(num(2)?, num(3)?)),
+            Some("swipe") => Step::Swipe(P::new(num(2)?, num(3)?), P::new(num(4)?, num(5)?)),
+            Some("end") => Step::End,
+            other => anyhow::bail!("script line {}: unknown step {other:?}", n + 1),
+        };
+        steps.push((at, step));
+    }
+    steps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(steps)
+}
+
+fn spawn_recorder(dir: PathBuf) -> anyhow::Result<(mpsc::Sender<(f64, Arc<image::RgbaImage>)>, std::thread::JoinHandle<()>)> {
+    std::fs::create_dir_all(&dir)?;
+    let (tx, rx) = mpsc::channel::<(f64, Arc<image::RgbaImage>)>();
+    let handle = std::thread::Builder::new().name("recorder".into()).spawn(move || {
+        let mut times = String::new();
+        for (n, (at, img)) in rx.into_iter().enumerate() {
+            let name = format!("f{n:05}.png");
+            if let Err(e) = img.save(dir.join(&name)) {
+                eprintln!("record: {e}");
+            }
+            times.push_str(&format!("{name} {at:.4}\n"));
+        }
+        if let Err(e) = std::fs::write(dir.join("times.txt"), times) {
+            eprintln!("record: {e}");
+        }
+    })?;
+    Ok((tx, handle))
+}
 
 fn args() -> anyhow::Result<Args> {
     let mut a = Args {
@@ -54,6 +111,8 @@ fn args() -> anyhow::Result<Args> {
         device_preview: false,
         mirror: false,
         editor: false,
+        script: None,
+        record: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -70,6 +129,8 @@ fn args() -> anyhow::Result<Args> {
             "--device-preview" => a.device_preview = true,
             "--tap-every" => a.tap_every = val()?.parse::<u32>()?.max(1),
             "--splash" => a.splash = Some(val()?.into()),
+            "--script" => a.script = Some(val()?.into()),
+            "--record" => a.record = Some(val()?.into()),
             "--tap" => {
                 let v = val()?;
                 let (x, y) = v
@@ -209,7 +270,7 @@ fn main() -> anyhow::Result<()> {
     let (touch_tx, touch_rx) = mpsc::channel();
     let link = a
         .usb
-        .then(|| a.png.is_none())
+        .then(|| a.png.is_none() && a.script.is_none())
         .filter(|&b| b)
         .map(|_| usb::spawn(touch_tx));
     let to_encode: Arc<Slot<EncodeJob>> = Arc::default();
@@ -236,7 +297,7 @@ fn main() -> anyhow::Result<()> {
         .listen
         .clone()
         .or_else(|| (a.mirror || a.editor).then(|| DEFAULT_MIRROR.to_owned()))
-        .filter(|_| a.png.is_none());
+        .filter(|_| a.png.is_none() && a.script.is_none());
     let to_mirror: Arc<Slot<Arc<image::RgbaImage>>> = Arc::default();
     let editor_path = watched.path.clone().unwrap_or_else(|| {
         a.config.clone().unwrap_or_else(config::default_path)
@@ -268,6 +329,14 @@ fn main() -> anyhow::Result<()> {
     let mut render_time = Duration::ZERO;
     let mut pending_taps = a.taps.clone().into_iter();
     let mut tap_down = false;
+    let script = match &a.script {
+        Some(p) => parse_script(&std::fs::read_to_string(p)?)?,
+        None => Vec::new(),
+    };
+    let mut script = script.into_iter().peekable();
+    let mut gesture_now: Option<(f64, Step)> = None;
+    let recorder = a.record.clone().map(spawn_recorder).transpose()?;
+    let began = Instant::now();
 
     loop {
         let start = Instant::now();
@@ -310,6 +379,37 @@ fn main() -> anyhow::Result<()> {
                 tap_down = true;
             }
         }
+        let t = start.duration_since(began).as_secs_f64();
+        if gesture_now.is_none()
+            && let Some(&(at, step)) = script.peek()
+            && at <= t
+        {
+            script.next();
+            gesture_now = Some((t, step));
+        }
+        match gesture_now {
+            Some((_, Step::End)) => break,
+            Some((since, Step::Tap(p))) => {
+                if since == t {
+                    gestures.extend(recognizer.touch(Some(p), start));
+                } else {
+                    gestures.extend(recognizer.touch(None, start));
+                    gesture_now = None;
+                }
+            }
+            Some((since, Step::Swipe(from, to))) => {
+                let k = ((t - since) / SWIPE_TIME).min(1.0) as f32;
+                if k < 1.0 {
+                    let p = P::new(from.x + (to.x - from.x) * k, from.y + (to.y - from.y) * k);
+                    gestures.extend(recognizer.touch(Some(p), start));
+                } else {
+                    gestures.extend(recognizer.touch(Some(to), start));
+                    gestures.extend(recognizer.touch(None, start));
+                    gesture_now = None;
+                }
+            }
+            None => {}
+        }
         gestures.extend(recognizer.tick(start));
         if a.debug_touch {
             for g in &gestures {
@@ -351,6 +451,9 @@ fn main() -> anyhow::Result<()> {
                 .is_none_or(|l| l.as_raw() != img.as_raw());
             if changed || settled {
                 let img = Arc::new(img);
+                if let Some((tx, _)) = &recorder {
+                    let _ = tx.send((start.duration_since(began).as_secs_f64(), img.clone()));
+                }
                 last_frame = Some(img.clone());
                 if mirror.as_ref().is_some_and(|m| m.watching()) {
                     to_mirror.put(img.clone());
@@ -421,4 +524,9 @@ fn main() -> anyhow::Result<()> {
             }
         }
     }
+    if let Some((tx, handle)) = recorder {
+        drop(tx);
+        let _ = handle.join();
+    }
+    Ok(())
 }

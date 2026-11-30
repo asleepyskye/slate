@@ -125,6 +125,8 @@ pub struct DiscordConfig {
     pub channels: Vec<String>,
     #[serde(default)]
     pub notifications: bool,
+    #[serde(default)]
+    pub cdn: Option<String>,
 }
 
 impl DiscordConfig {

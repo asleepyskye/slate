@@ -1,0 +1,10 @@
+# seconds  step
+3.0   tap 200 200              # open the song
+10.0  tap 56 56                # back home
+12.0  tap 1034 239             # discord glance
+19.0  tap 56 56
+21.0  tap 1034 377             # volume glance -> mixer
+26.0  tap 56 56
+28.0  swipe 1100 360 300 360   # next page: system
+32.0  swipe 300 360 1100 360   # back home
+38.0  end

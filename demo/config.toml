@@ -1,0 +1,51 @@
+fps = 60
+quality = 90
+chroma = "444"
+panel = "auto"
+rotation = 270
+font = "system"
+mono_font = "system"
+
+[grid]
+cols = 4
+rows = 2
+
+[theme]
+accent = "#ff7eb3"
+media_accent = "art"
+
+[cider]
+url = "http://127.0.0.1:10799"
+token = "demo"
+
+[discord]
+client_id = "1"
+client_secret = "demo"
+notifications = true
+cdn = "http://127.0.0.1:10799"
+
+[mixer]
+hide = []
+
+[[pages]]
+name = "home"
+layout = "hero"
+hero = { kind = "media" }
+glances = [{ kind = "clock" }, { kind = "discord" }, { kind = "volume" }, { kind = "stats" }]
+dock = []
+
+[[pages]]
+name = "system"
+layout = "hero"
+hero = { kind = "stats" }
+glances = [
+  { kind = "stat", metric = "mem" },
+  { kind = "stat", metric = "net" },
+  { kind = "stat", metric = "temp" },
+  { kind = "mixer" },
+]
+dock = [{ kind = "page", label = "home", page = 0 }]
+
+[background]
+art = true
+dim = 0.9

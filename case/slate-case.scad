@@ -268,7 +268,7 @@ module stand() {
 
 module screen_dummy() {
     color([0.12, 0.12, 0.13]) translate([0, 0, depth]) linear_extrude(scr_t) rrect(scr_w, scr_h, scr_r);
-    color([0.05, 0.05, 0.06]) translate([5.26, 5.26, depth + scr_t - 0.3]) cube([110.32, 62.28, 0.31]);
+    color([0.05, 0.05, 0.06]) translate([(scr_w - 110.32) / 2, (scr_h - 62.28) / 2, depth + scr_t - 0.3]) cube([110.32, 62.28, 0.31]);
 }
 
 module pico_dummy() {

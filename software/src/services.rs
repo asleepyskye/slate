@@ -75,6 +75,9 @@ impl Services {
                 c.redirect_uri = d.redirect_uri.clone();
                 c.favourites = d.channels.clone();
                 c.notifications = d.notifications;
+                if let Some(cdn) = &d.cdn {
+                    c.cdn = cdn.trim_end_matches('/').to_owned();
+                }
                 Some(discord::Discord::spawn(c))
             }
             None => {

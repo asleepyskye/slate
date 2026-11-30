@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+cat "$SLATE_DEMO_DUMP"
+exec sleep infinity
