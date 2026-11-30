@@ -20,6 +20,9 @@ struct Latest {
     jpeg: Option<Arc<Vec<u8>>>,
 }
 
+const REPEAT_AFTER: Duration = Duration::from_millis(100);
+const IDLE_RESEND: Duration = Duration::from_secs(2);
+
 const EDITOR: &str = include_str!("editor.html");
 const MAX_BODY: usize = 1 << 20;
 
@@ -128,11 +131,11 @@ impl Mirror {
         cv.notify_all();
     }
 
-    fn next_frame(&self, after: u64) -> Option<(u64, Arc<Vec<u8>>)> {
+    fn next_frame(&self, after: u64, wait: Duration) -> Option<(u64, Arc<Vec<u8>>)> {
         let (lock, cv) = &*self.latest;
         let l = lock.lock().unwrap();
         let (l, _) = cv
-            .wait_timeout_while(l, Duration::from_secs(2), |l| l.seq <= after)
+            .wait_timeout_while(l, wait, |l| l.seq <= after)
             .unwrap();
         l.jpeg.clone().map(|j| (l.seq, j))
     }
@@ -216,7 +219,7 @@ impl Mirror {
             }
             "/frame.jpg" => {
                 self.viewers.fetch_add(1, Ordering::Relaxed);
-                let frame = self.next_frame(0);
+                let frame = self.next_frame(0, IDLE_RESEND);
                 self.viewers.fetch_sub(1, Ordering::Relaxed);
                 match frame {
                     Some((_, jpeg)) => {
@@ -247,10 +250,13 @@ impl Mirror {
             "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
         )?;
         let mut seq = 0;
+        let mut fresh = false;
         loop {
-            let Some((s, jpeg)) = self.next_frame(seq) else {
+            let wait = if fresh { REPEAT_AFTER } else { IDLE_RESEND };
+            let Some((s, jpeg)) = self.next_frame(seq, wait) else {
                 continue;
             };
+            fresh = s != seq;
             seq = s;
             write!(
                 out,
@@ -355,5 +361,24 @@ mod tests {
         let body = String::from_utf8_lossy(&reader.join().unwrap()).into_owned();
         assert!(body.contains("multipart/x-mixed-replace; boundary=frame"));
         assert!(body.matches("--frame").count() >= 2);
+    }
+
+    #[test]
+    fn stream_repeats_the_newest_frame_once_things_go_quiet() {
+        let m = Mirror::start("127.0.0.1:0", None).unwrap();
+        m.publish(vec![0xFF, 0xD8, 0xAA, 0xFF, 0xD9]);
+        let addr = m.addr;
+        let reader = std::thread::spawn(move || get(addr, "/stream.mjpg", 400));
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !m.watching() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let last = [0xFF, 0xD8, 0xBB, 0xFF, 0xD9];
+        m.publish(last.to_vec());
+        std::thread::sleep(Duration::from_millis(400));
+        let body = reader.join().unwrap();
+        let n = body.windows(last.len()).filter(|w| *w == last).count();
+        assert!(n >= 2, "browsers only show a part once the next one starts, so the last frame has to go out twice (got {n})");
     }
 }
