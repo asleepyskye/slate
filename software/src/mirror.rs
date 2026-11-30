@@ -13,13 +13,37 @@ body{display:grid;place-items:center;cursor:pointer}
 .device{position:relative;width:min(92vw,calc(92vh*1870/1052));aspect-ratio:1870/1052;filter:drop-shadow(0 24px 48px rgba(0,0,0,.45))}
 .device img{position:absolute;left:7.2193%;top:7.2243%;width:85.5615%;height:85.5513%;display:block;background:#000}
 .device svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.touches{position:absolute;left:7.2193%;top:7.2243%;width:85.5615%;height:85.5513%;pointer-events:none}
+#dot{position:absolute;width:7%;aspect-ratio:1;border-radius:50%;transform:translate(-50%,-50%) scale(1.5);opacity:0;
+background:rgba(255,255,255,.3);border:3px solid rgba(255,255,255,.9);box-shadow:0 0 18px rgba(0,0,0,.45);
+transition:opacity .35s,transform .35s}
+#dot.down{opacity:1;transform:translate(-50%,-50%) scale(1);transition:opacity .05s,transform .1s}
 </style></head>
 <body onclick="document.documentElement.requestFullscreen()">
-<div class="device"><img src="/stream.mjpg" alt="slate">
+<div class="device"><img src="/stream.mjpg" alt="slate"><div class="touches"><div id="dot"></div></div>
 <svg viewBox="0 0 1870 1052"><defs><mask id="hole"><rect width="1870" height="1052" fill="#fff"/><rect x="135" y="76" width="1600" height="900" rx="4" fill="#000"/></mask></defs>
 <g mask="url(#hole)"><rect width="1870" height="1052" rx="58" fill="#0b0b0e"/><rect x="2" y="2" width="1866" height="1048" rx="56" fill="none" stroke="#3b3d45" stroke-width="4"/><rect x="133" y="74" width="1604" height="904" rx="6" fill="none" stroke="#000" stroke-width="4"/></g></svg>
-</div></body></html>
+</div>
+<script>
+const dot = document.getElementById("dot");
+new EventSource("/touches").onmessage = e => {
+  if (e.data === "up") return dot.classList.remove("down");
+  const [x, y] = e.data.split(" ").map(Number);
+  dot.style.left = x * 100 + "%";
+  dot.style.top = y * 100 + "%";
+  dot.classList.add("down");
+};
+</script>
+</body></html>
 "##;
+
+#[derive(Default)]
+struct Touch {
+    seq: u64,
+    at: Option<(f32, f32)>,
+}
+
+const TOUCH_KEEPALIVE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct Latest {
@@ -36,6 +60,7 @@ const MAX_BODY: usize = 1 << 20;
 #[derive(Clone)]
 pub struct Mirror {
     latest: Arc<(Mutex<Latest>, Condvar)>,
+    touch: Arc<(Mutex<Touch>, Condvar)>,
     viewers: Arc<AtomicUsize>,
     editor: Option<Arc<crate::editor::Editor>>,
     pub addr: SocketAddr,
@@ -106,6 +131,7 @@ impl Mirror {
         let listener = TcpListener::bind(addr)?;
         let m = Mirror {
             latest: Arc::default(),
+            touch: Arc::default(),
             viewers: Arc::default(),
             editor: editor.map(Arc::new),
             addr: listener.local_addr()?,
@@ -136,6 +162,43 @@ impl Mirror {
         l.seq += 1;
         l.jpeg = Some(Arc::new(jpeg));
         cv.notify_all();
+    }
+
+    pub fn touch(&self, at: Option<(f32, f32)>) {
+        let (lock, cv) = &*self.touch;
+        let mut t = lock.lock().unwrap();
+        if t.at != at {
+            t.seq += 1;
+            t.at = at;
+            cv.notify_all();
+        }
+    }
+
+    fn touch_stream(&self, out: &mut TcpStream) -> std::io::Result<()> {
+        write!(
+            out,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        )?;
+        out.flush()?;
+        let (lock, cv) = &*self.touch;
+        let mut seen = lock.lock().unwrap().seq;
+        loop {
+            let (s, at) = {
+                let t = lock.lock().unwrap();
+                let (t, _) = cv.wait_timeout_while(t, TOUCH_KEEPALIVE, |t| t.seq == seen).unwrap();
+                (t.seq, t.at)
+            };
+            if s == seen {
+                out.write_all(b": keepalive\n\n")?;
+            } else {
+                seen = s;
+                match at {
+                    Some((x, y)) => write!(out, "data: {x:.4} {y:.4}\n\n")?,
+                    None => out.write_all(b"data: up\n\n")?,
+                }
+            }
+            out.flush()?;
+        }
     }
 
     fn next_frame(&self, after: u64, wait: Duration) -> Option<(u64, Arc<Vec<u8>>)> {
@@ -240,6 +303,7 @@ impl Mirror {
                     None => write!(out, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")?,
                 }
             }
+            "/touches" => self.touch_stream(&mut out)?,
             "/stream.mjpg" => {
                 self.viewers.fetch_add(1, Ordering::Relaxed);
                 let result = self.stream(&mut out);
@@ -368,6 +432,36 @@ mod tests {
         let body = String::from_utf8_lossy(&reader.join().unwrap()).into_owned();
         assert!(body.contains("multipart/x-mixed-replace; boundary=frame"));
         assert!(body.matches("--frame").count() >= 2);
+    }
+
+    #[test]
+    fn touches_stream_as_server_sent_events() {
+        let m = Mirror::start("127.0.0.1:0", None).unwrap();
+        let addr = m.addr;
+        let reader = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(s, "GET /touches HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let mut body = Vec::new();
+            let mut buf = [0u8; 256];
+            while !String::from_utf8_lossy(&body).contains("data: up") {
+                match s.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(k) => body.extend_from_slice(&buf[..k]),
+                }
+            }
+            body
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        m.touch(Some((0.25, 0.5)));
+        std::thread::sleep(Duration::from_millis(50));
+        m.touch(Some((0.25, 0.5)));
+        m.touch(None);
+        let body = String::from_utf8(reader.join().unwrap()).unwrap();
+        assert!(body.starts_with("HTTP/1.1 200") && body.contains("text/event-stream"), "{body}");
+        assert!(body.contains("data: 0.2500 0.5000\n\n"), "{body}");
+        assert!(body.contains("data: up\n\n"), "{body}");
+        assert_eq!(body.matches("data: 0.2500").count(), 1, "unchanged positions aren't resent");
     }
 
     #[test]

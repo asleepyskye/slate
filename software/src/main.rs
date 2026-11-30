@@ -362,6 +362,9 @@ fn main() -> anyhow::Result<()> {
         let touches: Vec<_> = early_touches.drain(..).chain(touch_rx.try_iter()).collect();
         for t in touches {
             let logical = native_to_logical(&cfg, &t);
+            if let Some(m) = &mirror {
+                m.touch(logical.map(|p| (p.x / cfg.width as f32, p.y / cfg.height as f32)));
+            }
             if a.debug_touch {
                 eprintln!(
                     "touch: count {} native ({}, {}) -> logical {:?}",

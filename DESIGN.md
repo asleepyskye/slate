@@ -279,6 +279,7 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 - **checked how:** a tiny fake mjpeg server and headless chromium driven over the devtools protocol, sampling the displayed colour over time. both framings showed the second-to-last frame; sending it twice showed the last one. a variant that sent the next part's headers early made chromium show nothing at all
 - the open/close card also fades at both ends now, so the device never shows it as a dark box either
 - the page shows the stream centred inside a drawing of the screen's front, with the real panel's border proportions
+- touches on the device show up on the page as a dot. they're sent as server-sent events on `/touches` (normalised x/y, or `up`), so they appear even when nothing on screen changes, and nothing is drawn into the frames the device gets. only the first finger is shown, the same one the deck reacts to
 
 ### 3.23 web config editor
 
