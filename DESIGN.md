@@ -278,6 +278,7 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 - **found later:** browsers only display a multipart part once the *next* part starts, so the page always showed the frame before the current one. after a fullscreen view closed, that was the last animation step: a dark card where the tile goes. the human reported it as "widgets show up black after being clicked". the fix re-sends the newest frame once nothing new has come for 100ms. a test checks that the last frame goes out twice
 - **checked how:** a tiny fake mjpeg server and headless chromium driven over the devtools protocol, sampling the displayed colour over time. both framings showed the second-to-last frame; sending it twice showed the last one. a variant that sent the next part's headers early made chromium show nothing at all
 - the open/close card also fades at both ends now, so the device never shows it as a dark box either
+- the page shows the stream centred inside a drawing of the screen's front, with the real panel's border proportions
 
 ### 3.23 web config editor
 

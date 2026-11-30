@@ -4,15 +4,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-const PAGE: &str = r#"<!doctype html>
+const PAGE: &str = r##"<!doctype html>
 <html><head><meta charset="utf-8"><title>slate</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-html,body{margin:0;height:100%;background:#000;overflow:hidden}
-img{width:100vw;height:100vh;object-fit:contain;display:block;cursor:pointer}
+html,body{margin:0;height:100%;overflow:hidden;background:#1c1e23}
+body{display:grid;place-items:center;cursor:pointer}
+.device{position:relative;width:min(92vw,calc(92vh*1870/1052));aspect-ratio:1870/1052;filter:drop-shadow(0 24px 48px rgba(0,0,0,.45))}
+.device img{position:absolute;left:7.2193%;top:7.2243%;width:85.5615%;height:85.5513%;display:block;background:#000}
+.device svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 </style></head>
-<body><img src="/stream.mjpg" alt="slate" onclick="document.documentElement.requestFullscreen()"></body></html>
-"#;
+<body onclick="document.documentElement.requestFullscreen()">
+<div class="device"><img src="/stream.mjpg" alt="slate">
+<svg viewBox="0 0 1870 1052"><defs><mask id="hole"><rect width="1870" height="1052" fill="#fff"/><rect x="135" y="76" width="1600" height="900" rx="4" fill="#000"/></mask></defs>
+<g mask="url(#hole)"><rect width="1870" height="1052" rx="58" fill="#0b0b0e"/><rect x="2" y="2" width="1866" height="1048" rx="56" fill="none" stroke="#3b3d45" stroke-width="4"/><rect x="133" y="74" width="1604" height="904" rx="6" fill="none" stroke="#000" stroke-width="4"/></g></svg>
+</div></body></html>
+"##;
 
 #[derive(Default)]
 struct Latest {
