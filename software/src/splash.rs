@@ -89,8 +89,8 @@ pub fn render(cfg: &Config, out: &Path) -> anyhow::Result<()> {
         window.draw(cx).clear(cx);
         window.render_to_image()
     })??;
-    let (rgb, w, h) = frame::rotate_to_rgb(img.as_raw(), img.width(), img.height(), cfg.rotation);
-    let jpeg = frame::encode_jpeg(&rgb, w, h, 92, cfg.chroma)?;
+    let (mut rgb, w, h) = frame::rotate_to_rgb(img.as_raw(), img.width(), img.height(), cfg.rotation);
+    let jpeg = frame::encode_device_jpeg(&mut rgb, w, h, 92, cfg.chroma)?;
     std::fs::write(out, &jpeg)?;
     eprintln!("wrote {} ({w}x{h}, {} bytes)", out.display(), jpeg.len());
     Ok(())

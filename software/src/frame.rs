@@ -121,6 +121,34 @@ pub fn encode_jpeg(
     Ok(out)
 }
 
+pub fn to_video_ycbcr(rgb: &mut [u8]) {
+    for px in rgb.chunks_exact_mut(3) {
+        let (r, g, b) = (px[0] as i32, px[1] as i32, px[2] as i32);
+        px[0] = (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
+        px[1] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
+        px[2] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
+    }
+}
+
+pub fn encode_device_jpeg(
+    rgb: &mut [u8],
+    w: u32,
+    h: u32,
+    quality: u8,
+    chroma: Chroma,
+) -> anyhow::Result<Vec<u8>> {
+    to_video_ycbcr(rgb);
+    let mut out = Vec::with_capacity(rgb.len() / 8);
+    let mut enc = Encoder::new(&mut out, quality.clamp(1, 100));
+    enc.set_sampling_factor(chroma.factor());
+    enc.encode(rgb, w as u16, h as u16, ColorType::Ycbcr)?;
+    Ok(out)
+}
+
+fn expand_video_range(v: u8) -> u8 {
+    ((v as i32 - 16) * 255 / 219).clamp(0, 255) as u8
+}
+
 const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
 pub fn dither_565(rgb: &mut [u8], w: u32) {
@@ -151,13 +179,13 @@ pub fn device_view(
     if panel.resolve(0) == Panel::Rgb565 {
         dither_565(&mut rgb, ow);
     }
-    let jpeg = encode_jpeg(&rgb, ow, oh, quality, chroma)?;
+    let jpeg = encode_device_jpeg(&mut rgb, ow, oh, quality, chroma)?;
     let decoded = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)?.to_rgb8();
     let mut out = image::RgbaImage::new(w, h);
     for y in 0..h {
         for x in 0..w {
             let (nx, ny) = rot.forward(w, h, x, y);
-            let p = decoded.get_pixel(nx, ny).0;
+            let p = decoded.get_pixel(nx, ny).0.map(expand_video_range);
             let q = match panel.resolve(0) {
                 Panel::Rgb888 | Panel::Auto => p,
                 Panel::Rgb565 => [
@@ -242,6 +270,52 @@ mod tests {
             assert!(out.get_pixel(2, 2)[0] > 200, "{rot:?}");
             assert!(out.get_pixel(60, 28)[0] < 40, "{rot:?}");
         }
+    }
+
+    fn p4_decode(jpeg: &[u8]) -> Vec<[u8; 3]> {
+        let rgb = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg).unwrap().to_rgb8();
+        rgb.pixels()
+            .map(|p| {
+                let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);
+                let y = (0.299 * r + 0.587 * g + 0.114 * b).round();
+                let u = (128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b).round();
+                let v = (128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b).round();
+                let row = |a: f32, b: f32, c: f32, d: f32| ((a * y + b * u + c * v + d) / 256.0).round().clamp(0.0, 255.0) as u8;
+                [row(298.0, 0.0, 409.0, -56906.0), row(298.0, -100.0, -208.0, 34707.0), row(298.0, 516.0, 0.0, -70836.0)]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dark_greys_survive_the_p4_decoder() {
+        let levels = [0u8, 6, 10, 16, 24, 32, 48, 64, 128, 200, 255];
+        let (w, h) = (levels.len() as u32 * 16, 16u32);
+        let mut rgb = Vec::new();
+        for _ in 0..h {
+            for &l in &levels {
+                for _ in 0..16 {
+                    rgb.extend_from_slice(&[l, l, l]);
+                }
+            }
+        }
+        let full = p4_decode(&encode_jpeg(&rgb, w, h, 95, Chroma::S444).unwrap());
+        let ten = (2 * 16 + 8) as usize + 8 * w as usize;
+        assert_eq!(full[ten][0], 0, "full-range jpegs lose the darkest greys on the p4");
+        let mut ycc = rgb.clone();
+        let fixed = p4_decode(&encode_device_jpeg(&mut ycc, w, h, 95, Chroma::S444).unwrap());
+        for (i, &l) in levels.iter().enumerate() {
+            let got = fixed[i * 16 + 8 + 8 * w as usize];
+            for c in got {
+                assert!((c as i32 - l as i32).abs() <= 3, "grey {l} came out as {got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn video_range_endpoints() {
+        let mut px = vec![0, 0, 0, 255, 255, 255];
+        to_video_ycbcr(&mut px);
+        assert_eq!(px, [16, 128, 128, 235, 128, 128]);
     }
 
     #[test]

@@ -191,7 +191,7 @@ fn spawn_encoder(
                 if !job.moving && job.panel.resolve(reported) == frame::Panel::Rgb565 {
                     frame::dither_565(&mut rgb, w);
                 }
-                match frame::encode_jpeg(&rgb, w, h, job.quality, job.chroma) {
+                match frame::encode_device_jpeg(&mut rgb, w, h, job.quality, job.chroma) {
                     Ok(jpeg) => {
                         output.put(jpeg);
                         let _ = stats.send(start.elapsed());

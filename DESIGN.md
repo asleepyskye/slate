@@ -324,6 +324,14 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 - **no lyrics:** showing them would have meant the model typing out the song's lyrics into a fake server. `REAL_CIDER=1 demo/record.sh` uses the human's real cider instead, where the app fetches them itself
 - **cost:** two new command-line flags and a `[discord] cdn` setting exist mainly for the demo. the video shows the app working against fakes, which is the same limit as the tests (6.20)
 
+### 3.28 the p4's jpeg decoder is limited-range
+
+- **symptom:** the human: "device screen is a bit too dark, preview shows a little more visible. blacks are slightly off"
+- **cause:** the firmware asks for `JPEG_YUV_RGB_CONV_STD_BT601`, and in esp-idf 5.5.2 that maps to the 2d-dma colour converter's table `{298, 0, 409, -56906}, …`: video-range bt.601 (y 16–235 → 0–255, ×1.164). slate's jpegs are full range like every jpeg a browser shows. so on the device, everything darker than about 16/255 came out black, and dark greys came out darker; on the mirror they looked right. this ui is mostly dark greys
+- **fix (host only, no reflash needed for frames):** frames for the device are converted to video-range ycbcr with the same coefficients as the p4's own rgb→yuv table and handed to the encoder as ycbcr, so the decoder's stretch lands them back on the original values. the mirror keeps full-range jpegs. the splash in `firmware/assets/` was regenerated the same way and only changes on the next flash
+- **checked:** a test decodes the jpeg with the hardware table's exact maths: with the old encoding a grey of 10 comes out 0; with the new one greys 0–255 come back within ±3. not yet looked at on the real panel
+- **`--device-preview` was wrong too:** it simulated the device by decoding with a normal (full-range) jpeg decoder, so it showed what a browser sees, not what the p4 shows. the banding work in 3.17 was judged with that simulation. it now applies the same range expansion
+
 ## 4. what's verified and what isn't
 
 | thing | how it was checked | status |
@@ -360,6 +368,7 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 | splash/disconnect fix | never reproduced; diagnostics added (3.24) | ❌ unconfirmed |
 | firmware stack + reset-reason changes | compile-checked | ❌ not flashed |
 | lyric scrolling smoothness | rendered paused; never watched while playing | ⚠️ |
+| dark tones on the device (3.28) | test against the p4 decoder's coefficient table; not yet looked at on the panel | ⚠️ |
 | case fit | the human test-fitted it: M2 screws didn't go through the P4-Pico's holes and the display ribbon hit the screen. both were changed (M1.6, board 1.1 mm lower) and not re-checked | ⚠️ |
 | case sd-slot pocket | position and height read off a product photo, not measured | ❌ |
 | nix package (`nix build`) | failed on `zstd-sys` and got a fix, but the rebuild was stopped and the fix is uncommitted | ❌ |
@@ -587,6 +596,7 @@ the presentation angle is how llms are hurting open source. these are the things
 - "it randomly disconnects, maybe tied to system load" came with no logs that showed anything. the model couldn't attach the device's serial port, couldn't take over the human's running app to reproduce it, and couldn't load the human's machine on purpose to see what breaks
 - so it did what an llm does well and what review should be wary of. it read the code and listed what *could* cause it: a 2-second margin between keep-alive and splash, 3 KB thread stacks, a keep-alive tied to the render loop. then it fixed all of them at once. if the problem goes away, nobody will know which change did it. if it doesn't, the new log lines are the actual value
 - the weak margin was the model's own design from earlier in the day. the design doc it wrote at the time even said the resend was every 2s while the code said 3s. same author, and nobody checked one against the other
+- the "device preview" that was supposed to show what the device displays (3.17) used a normal jpeg decoder, while the p4's hardware decoder assumes video range. the simulation and the hardware disagreed about the very thing it was built to check, and nobody noticed until the human compared the panel with the mirror by eye (3.28). a simulator written by the same model inherits the same assumption
 - **point for the talk:** "fixed" in a commit message from an agent often means "changed the things that looked suspicious". the commit here says "keepalive" and "report why the device last reset" rather than "fix disconnects", but nothing makes an agent word it that carefully
 
 ### 6.24 a test that checked the wrong thing, and a harness that almost lied
