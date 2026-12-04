@@ -4,6 +4,7 @@
 name = "firmware"
 version = "0.1.0"
 edition = "2024"
+license = "AGPL-3.0-or-later"
 
 [[package.metadata.esp-idf-sys.extra_components]]
 remote_component = { name = "waveshare/esp_lcd_hx8394", version = "*" }

@@ -16,7 +16,6 @@ what got built in the session of 29–30 nov 2026, why it's built that way, what
 - **48 commits** over two days. 14,372 lines of rust, of which 13,749 (96%) come from session commits by `git blame`; 108 tests; 194 more crates in the dependency graph (section 5)
 - **open problems:**
   - the device sometimes drops back to its splash screen. the cause was never seen; this session shipped likely fixes plus diagnostics (3.24)
-  - the nix package build isn't verified
   - the case's first test fit failed in two places (screw size, display ribbon). both were changed and not re-checked
 
 ### takeaways for the talk (details in section 6)
@@ -371,7 +370,7 @@ firmware bugs found but **not fixed yet** (phase 1, needs hardware to verify): t
 | dark tones on the device (3.28) | test against the p4 decoder's coefficient table; not yet looked at on the panel | ⚠️ |
 | case fit | the human test-fitted it: M2 screws didn't go through the P4-Pico's holes and the display ribbon hit the screen. both were changed (M1.6, board 1.1 mm lower) and not re-checked | ⚠️ |
 | case sd-slot pocket | position and height read off a product photo, not measured | ❌ |
-| nix package (`nix build`) | failed on `zstd-sys` and got a fix, but the rebuild was stopped and the fix is uncommitted | ❌ |
+| nix package (`nix build`) | builds after adding `zstd` to its inputs; the built binary runs | ✅ |
 
 tests: 108 test functions across `lib/`, `widgets/` and `software/`.
 
@@ -395,7 +394,7 @@ from the same transcripts as below, summed per api response (deduplicated by mes
 
 - **total input:** ~291 million tokens, 99% cache reads. **total output:** ~1.1 million tokens
 - the biggest single call sent ~965k tokens. the context was summarised twice (around 13:12 and 23:13 on day one); without that the session couldn't have continued
-- **code (from the last human commit `43f7d70` to the end of the case work on day two):** rust +13,748 / −234 lines, json fixtures +9,872, openscad +341, html +289. the generated STLs add a lot more text
+- **code (from the last human commit `152a2bc` to the end of the case work on day two):** rust +13,748 / −234 lines, json fixtures +9,872, openscad +341, html +289. the generated STLs add a lot more text
 - **who wrote what's there now:** `git blame` over every `.rs` file gives 623 lines from before the session (of the human's 858) and 13,749 from session commits. caveat: session commits are under the human's git identity with a `Co-Authored-By: Claude` trailer, so blame can't tell lines the human typed during the session from the model's. as far as this session could see, the human didn't edit code during it
 - **commits:** 48 session commits, on top of the 9 backfilled ones
 - **dependencies:** 473 → 667 crates in `Cargo.lock` (+194)
@@ -426,7 +425,7 @@ taken from claude code's own session transcripts (`~/.claude/projects/.../<sessi
 
 ### code
 
-diff from the last human commit (`43f7d70`) to the end of the session:
+diff from the last human commit (`152a2bc`) to the end of the session:
 
 | | lines added | lines removed |
 |---|---|---|
@@ -632,4 +631,3 @@ see `PROGRESS.md`. what's open now:
 1. flash the new firmware (`firmware/flash.sh`) for the bigger thread stacks and the reset reason. restart `slate`, and the next time the splash shows up, check the log for `last reset:`, `usb: sending one frame took`, `main loop: one pass took` and the `sent to the device` count
 2. watch lyrics while a song plays and say whether they're still choppy. if they are, the next suspect is the device's frame rate during motion, which the firmware logs on its serial port
 3. test-fit the case again: M1.6 screws for the P4-Pico, its speaker plug removed, and whether the lowered board gives the display ribbon enough room. if not, a 3–5 cm ribbon instead of the 12 cm one
-4. finish the nix package build (`flake.nix` has an uncommitted `zstd` fix that was never finished building)

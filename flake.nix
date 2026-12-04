@@ -141,6 +141,7 @@
                   }
               '';
               meta.mainProgram = "slate";
+              meta.license = pkgs.lib.licenses.agpl3Plus;
             };
           treefmt = {
             projectRootFile = "flake.nix";

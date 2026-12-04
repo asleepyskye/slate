@@ -115,3 +115,7 @@ services.slate.settings = { /* same shape as config.toml */ };
 ```
 
 `nix build .#default` builds the host app, wrapped with vulkan and the pipewire tools on its path.
+
+## license
+
+[AGPL-3.0-or-later](LICENSE). you can use, change and share slate, including commercially, but if you distribute a changed version or run one for others over a network, you have to publish its source under the same license. this covers the case files in `case/` too.
