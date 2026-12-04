@@ -1,3 +1,18 @@
+# ⚠️ WARNING! ⚠️
+96% of this is vibecoded slop.
+this started off as a side project that was continued for a class, but due to chronic illness i was unable to finish it in time.
+the original hardware design, USB protocol and concept were all me.
+it was finished using claude code, all generated commits have the "co-authored" trailer, and there's a log of the entire process in DESIGN.md.
+depending on if i have time and energy, i will rewrite this soon, as it's a passion project that i don't want LLM generated code anywhere near.
+my final presentation for the class is a talk on about how LLMs are negatively affecting open source software, and i will likely link at least the slides here at some point.
+my decision to finish it using claude code was in part to prove a point for this presentation.
+
+in case this somehow finds the wrong audience, a disclaimer that this is the only LLM-generated code that can be found anywhere online associated with my persona.
+all other projects/PRs i work on are purely human written by me.
+
+anyway.
+begin vibecoded slop:
+
 # esp-slate
 
 a touchscreen streamdeck-ish thing. the host renders the whole ui on the gpu, jpegs it and sends it over usb to an esp32-p4 with a 720x1280 panel. the p4 hardware-decodes it straight into the framebuffer and sends touches back.
