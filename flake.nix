@@ -122,6 +122,7 @@
                 wayland
                 libxkbcommon
                 aws-lc
+                zstd
               ];
               postInstall = ''
                 wrapProgram $out/bin/slate \
