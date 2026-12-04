@@ -27,3 +27,9 @@ target
 
 /target
 
+.direnv/
+build.log
+
+.embuild/
+result
+result-*

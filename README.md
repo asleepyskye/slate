@@ -16,11 +16,14 @@ host (gpui, headless) ──jpeg over usb bulk──▶ esp32-p4 ──▶ mipi-
 | `widgets/media` | mpris + cider rpc data layer |
 | `widgets/sysstats` | cpu / mem / gpu / temps / net / disk sampler |
 | `widgets/audio` | pipewire mixer (`pw-dump` + `wpctl`) |
+| `widgets/discord` | discord voice + notifications over the desktop client's local rpc |
 | `lib/` | usb protocol shared by host and firmware |
 | `firmware/` | esp32-p4 firmware (esp-idf 5.5.2 via esp-idf-sys) |
 | `plugin-api/wit/` | the wasm plugin interface |
 | `plugins/` | example plugins (separate cargo workspace, wasm only) |
 | `nix/` | home-manager + nixos modules |
+| `case/` | 3d-printable enclosure, see `case/README.md` |
+| `demo/` | records a demo video of the app against stand-in services (`demo/record.sh`) |
 
 `PLAN.md` is the plan, `PROGRESS.md` is where things stand, `DESIGN.md` is why things are the way they are.
 

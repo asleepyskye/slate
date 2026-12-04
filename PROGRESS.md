@@ -78,3 +78,8 @@ phase 6 wasm plugins, then phase 7 packaging.
 - 2026-11-29: lyrics button reliability (retries, transient cider failures), web config editor (localhost, toml_edit ops, validation, .bak, token redaction, csrf/host checks)
 - 2026-11-29: discord widget (official client local rpc: voice channel, members, speaking, mute/deafen; hero/glance/tile/dock/fullscreen; editor section). tested against fakes only, not real discord yet
 - 2026-11-29: lyrics for cider library tracks (use reportingId/catalogId, not the library id). discord round 2: skip arrpc sockets, per-person volume + mute for me, leave/rejoin + quick-join channels, ping, opt-in notification toasts, events queued during requests
+- 2026-11-29: lyrics need a cider token in the user's config (403 otherwise, now logged); logging wired up for every crate; bigger notification toasts with the sender's avatar
+- 2026-11-29: case v1–v3 (back shell, stand, fit plate; hidden usb-c pocket; 14 mm deep). mirror one-frame-behind fix, usb keepalive from the usb thread, reset reason reported by the firmware (not flashed yet)
+- 2026-11-30: case: thin spots fixed, corner screws only, M1.6 for the P4-Pico, board lowered 1.1 mm for the display ribbon (speaker plug removed). first test fit found the screw size and ribbon problems; the changes aren't re-fitted yet
+- 2026-11-30: backup demo video (`demo/`), framed mirror with touch dots
+- 2026-11-30: frames for the device encoded as video-range ycbcr, because the p4's jpeg decoder is limited-range bt.601 (dark greys were crushed). not yet checked on the panel
